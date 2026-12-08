@@ -1,0 +1,25 @@
+# Maintainer: Veltos-Core <veltoscore@proton.me>
+pkgname=mt7601u-ap-dkms
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='MediaTek MT7601U Linux mac80211 driver patched for native Access Point (AP) mode (DKMS)'
+arch=('any')
+url='https://github.com/veltoscore/mt7601u-ap-dkms'
+license=('GPL-2.0-only')
+depends=('dkms')
+optdepends=(
+  'linux-headers: build module for default Arch kernel'
+  'linux-lts-headers: build module for Arch LTS kernel'
+  'linux-zen-headers: build module for Arch Zen kernel'
+  'hostapd: run WPA2 Access Point'
+  'dnsmasq: DHCP and DNS for AP clients'
+)
+provides=('mt7601u-ap')
+conflicts=('mt7601u-ap' 'mt7601u-ap-dkms-git' 'mt7601u-dkms-git')
+
+package() {
+  local dkmsdir="$pkgdir/usr/src/mt7601u-ap-${pkgver}"
+  install -d "$dkmsdir"
+  cp -a "$startdir/../src/"* "$dkmsdir/"
+  sed -i "s/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"${pkgver}\"/" "$dkmsdir/dkms.conf"
+}
