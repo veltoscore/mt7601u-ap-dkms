@@ -1,0 +1,43 @@
+From 940fb37ddfb7e98a6f6f3d8bddd9046190bb0328 Mon Sep 17 00:00:00 2001
+From: Veltos-Core <veltoscore@proton.me>
+Date: Tue, 8 Dec 2026 17:16:07 +0800
+Subject: [PATCH wireless-next 0/2] wifi: mt7601u: add Access Point (AP) mode support
+
+This series enables native single-interface mac80211 Access Point (AP)
+mode support for MediaTek/Ralink MT7601U USB Wi-Fi adapters.
+
+Patch 1/2 fixes a long-standing bug in mt7601u_mac_config_tsf(), where
+the computed MT_BEACON_TIME_CFG register value was never written back
+to hardware when enabling the TSF timer, and selects STA sync mode
+(SYNC_MODE = 1) for the existing STA path.
+
+Patch 2/2 implements single-VIF AP mode:
+- Exposes BIT(NL80211_IFTYPE_AP) in wiphy->interface_modes.
+- Configures free-running AP TSF sync mode (SYNC_MODE = 3) and hardware
+  beacon TX in MT_BEACON_TIME_CFG.
+- Builds struct mt76_txwi and uploads 4-byte-aligned beacons to
+  MT_BEACON_BASE SRAM while suppressing redundant USB writes when the
+  beacon payload has not changed.
+- Periodically refreshes TIM beacons and drains bounded buffered
+  broadcast/multicast frames only while AP stations are associated,
+  with race-free work teardown and SRAM TXWI cleanup on disable.
+
+Tested on:
+- Hardware: 148f:7601 (ASIC 76010001, MAC 76010500, firmware mt7601u.bin)
+- Kernel: Linux 7.2 (x86_64), compiled cleanly with W=1
+- Userspace: hostapd (WPA2-PSK AES-CCMP) + dnsmasq
+- Clients: simultaneous Android and iOS clients under sustained traffic
+
+Veltos-Core (2):
+  wifi: mt7601u: write MT_BEACON_TIME_CFG on TSF enable
+  wifi: mt7601u: add Access Point (AP) mode support
+
+ drivers/net/wireless/mediatek/mt7601u/init.c  |   4 +-
+ drivers/net/wireless/mediatek/mt7601u/mac.c   | 162 +++++++++++++++++-
+ drivers/net/wireless/mediatek/mt7601u/main.c  |  78 ++++++++-
+ .../net/wireless/mediatek/mt7601u/mt7601u.h   |  17 +-
+ 4 files changed, 250 insertions(+), 11 deletions(-)
+
+-- 
+2.56.0
+

@@ -1,0 +1,39 @@
+From 1a2dde278eb893bc79f25feb79c05c065a8851d5 Mon Sep 17 00:00:00 2001
+From: Veltos-Core <veltoscore@proton.me>
+Date: Tue, 8 Dec 2026 17:16:07 +0800
+Subject: [PATCH wireless-next 1/2] wifi: mt7601u: write MT_BEACON_TIME_CFG on
+ TSF enable
+
+When enabling the TSF timer in mt7601u_mac_config_tsf(), the updated
+MT_BEACON_TIME_CFG value is computed in a local variable and never
+written back to hardware.
+
+Write the configured value to MT_BEACON_TIME_CFG and select STA
+infrastructure sync mode (SYNC_MODE = 1) rather than free-running
+AP mode (SYNC_MODE = 3) for the existing STA path.
+
+Fixes: c869f77d6abb ("add mt7601u driver")
+Signed-off-by: Veltos-Core <veltoscore@proton.me>
+---
+ drivers/net/wireless/mediatek/mt7601u/mac.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt7601u/mac.c b/drivers/net/wireless/mediatek/mt7601u/mac.c
+index ca9cf62..e889800 100644
+--- a/drivers/net/wireless/mediatek/mt7601u/mac.c
++++ b/drivers/net/wireless/mediatek/mt7601u/mac.c
+@@ -280,8 +280,10 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, int interval)
+ 	val &= ~MT_BEACON_TIME_CFG_INTVAL;
+ 	val |= FIELD_PREP(MT_BEACON_TIME_CFG_INTVAL, interval << 4) |
+ 		MT_BEACON_TIME_CFG_TIMER_EN |
+-		MT_BEACON_TIME_CFG_SYNC_MODE |
++		FIELD_PREP(MT_BEACON_TIME_CFG_SYNC_MODE, 1) |
+ 		MT_BEACON_TIME_CFG_TBTT_EN;
++
++	mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
+ }
+ 
+ static void mt7601u_check_mac_err(struct mt7601u_dev *dev)
+-- 
+2.56.0
+
