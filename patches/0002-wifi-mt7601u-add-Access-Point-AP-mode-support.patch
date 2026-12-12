@@ -1,8 +1,8 @@
-From 940fb37ddfb7e98a6f6f3d8bddd9046190bb0328 Mon Sep 17 00:00:00 2001
+From a2dd11c0fd7bd216221c56aa0994c3e037d179cf Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
 Date: Tue, 8 Dec 2026 17:16:07 +0800
-Subject: [PATCH wireless-next 2/2] wifi: mt7601u: add Access Point (AP) mode
- support
+Subject: [PATCH wireless-next v2 2/2] wifi: mt7601u: add Access Point (AP)
+ mode support
 
 Enable single-interface NL80211_IFTYPE_AP operation on MT7601U:
 
@@ -28,16 +28,16 @@ WPA2-CCMP and simultaneous Android and iOS clients.
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 ---
  drivers/net/wireless/mediatek/mt7601u/init.c  |   4 +-
- drivers/net/wireless/mediatek/mt7601u/mac.c   | 160 +++++++++++++++++-
- drivers/net/wireless/mediatek/mt7601u/main.c  |  78 ++++++++-
- .../net/wireless/mediatek/mt7601u/mt7601u.h   |  17 +-
- 4 files changed, 248 insertions(+), 11 deletions(-)
+ drivers/net/wireless/mediatek/mt7601u/mac.c   | 163 +++++++++++++++++-
+ drivers/net/wireless/mediatek/mt7601u/main.c  |  79 ++++++++-
+ .../net/wireless/mediatek/mt7601u/mt7601u.h   |  25 ++-
+ 4 files changed, 260 insertions(+), 11 deletions(-)
 
 diff --git a/drivers/net/wireless/mediatek/mt7601u/init.c b/drivers/net/wireless/mediatek/mt7601u/init.c
-index 5d9e952..1e36d25 100644
+index ebc45ed4e..ace025c75 100644
 --- a/drivers/net/wireless/mediatek/mt7601u/init.c
 +++ b/drivers/net/wireless/mediatek/mt7601u/init.c
-@@ -609,7 +609,8 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
+@@ -607,7 +607,8 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
  	SET_IEEE80211_PERM_ADDR(hw, dev->macaddr);
  
  	wiphy->features |= NL80211_FEATURE_ACTIVE_MONITOR;
@@ -47,7 +47,7 @@ index 5d9e952..1e36d25 100644
  	wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
  
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
-@@ -620,6 +621,7 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
+@@ -618,6 +619,7 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
  
  	INIT_DELAYED_WORK(&dev->mac_work, mt7601u_mac_work);
  	INIT_DELAYED_WORK(&dev->stat_work, mt7601u_tx_stat);
@@ -56,7 +56,7 @@ index 5d9e952..1e36d25 100644
  	ret = ieee80211_register_hw(hw);
  	if (ret)
 diff --git a/drivers/net/wireless/mediatek/mt7601u/mac.c b/drivers/net/wireless/mediatek/mt7601u/mac.c
-index e889800..bc001e4 100644
+index e88980024..dbaf8cb98 100644
 --- a/drivers/net/wireless/mediatek/mt7601u/mac.c
 +++ b/drivers/net/wireless/mediatek/mt7601u/mac.c
 @@ -5,6 +5,7 @@
@@ -85,7 +85,7 @@ index e889800..bc001e4 100644
  		mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
  		return;
  	}
-@@ -280,12 +283,162 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, int interval)
+@@ -280,12 +283,165 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, int interval)
  	val &= ~MT_BEACON_TIME_CFG_INTVAL;
  	val |= FIELD_PREP(MT_BEACON_TIME_CFG_INTVAL, interval << 4) |
  		MT_BEACON_TIME_CFG_TIMER_EN |
@@ -198,10 +198,13 @@ index e889800..bc001e4 100644
 +		mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
 +
 +		dev->ap_beacon_enabled = true;
-+		if (dev->ap_sta_count)
++		if (dev->ap_sta_count) {
++			unsigned long delay = msecs_to_jiffies(interval);
++
 +			ieee80211_queue_delayed_work(dev->hw,
 +						     &dev->ap_beacon_work,
-+						     msecs_to_jiffies(interval));
++						     delay);
++		}
 +	} else {
 +		dev->ap_beacon_enabled = false;
 +		dev->last_beacon_len = 0;
@@ -249,7 +252,7 @@ index e889800..bc001e4 100644
  static void mt7601u_check_mac_err(struct mt7601u_dev *dev)
  {
  	u32 val = mt7601u_rr(dev, 0x10f4);
-@@ -455,7 +608,8 @@ mt7601u_rx_is_our_beacon(struct mt7601u_dev *dev, u8 *data)
+@@ -455,7 +611,8 @@ mt7601u_rx_is_our_beacon(struct mt7601u_dev *dev, u8 *data)
  {
  	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)data;
  
@@ -260,7 +263,7 @@ index e889800..bc001e4 100644
  }
  
 diff --git a/drivers/net/wireless/mediatek/mt7601u/main.c b/drivers/net/wireless/mediatek/mt7601u/main.c
-index 05ba43e..f9ceda4 100644
+index 05ba43e19..a79a6c818 100644
 --- a/drivers/net/wireless/mediatek/mt7601u/main.c
 +++ b/drivers/net/wireless/mediatek/mt7601u/main.c
 @@ -33,7 +33,15 @@ static void mt7601u_stop(struct ieee80211_hw *hw, bool suspend)
@@ -373,7 +376,7 @@ index 05ba43e..f9ceda4 100644
  }
  
  static int
-@@ -230,6 +279,17 @@ mt7601u_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -230,6 +279,18 @@ mt7601u_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  	rcu_assign_pointer(dev->wcid[idx], &msta->wcid);
  	mt7601u_mac_set_ampdu_factor(dev);
  
@@ -381,17 +384,18 @@ index 05ba43e..f9ceda4 100644
 +		dev->ap_sta_count++;
 +		if (dev->ap_sta_count == 1 && dev->ap_beacon_enabled) {
 +			int interval = vif->bss_conf.beacon_int ?: 100;
++			unsigned long delay = msecs_to_jiffies(interval);
 +
 +			ieee80211_queue_delayed_work(dev->hw,
 +						     &dev->ap_beacon_work,
-+						     msecs_to_jiffies(interval));
++						     delay);
 +		}
 +	}
 +
  out:
  	mutex_unlock(&dev->mutex);
  
-@@ -250,6 +310,12 @@ mt7601u_sta_remove(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -250,6 +311,12 @@ mt7601u_sta_remove(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  	dev->wcid_mask[idx / BITS_PER_LONG] &= ~BIT(idx % BITS_PER_LONG);
  	mt7601u_mac_wcid_setup(dev, idx, 0, NULL);
  	mt7601u_mac_set_ampdu_factor(dev);
@@ -405,7 +409,7 @@ index 05ba43e..f9ceda4 100644
  
  	return 0;
 diff --git a/drivers/net/wireless/mediatek/mt7601u/mt7601u.h b/drivers/net/wireless/mediatek/mt7601u/mt7601u.h
-index 118d437..24e87b6 100644
+index 118d43707..293075979 100644
 --- a/drivers/net/wireless/mediatek/mt7601u/mt7601u.h
 +++ b/drivers/net/wireless/mediatek/mt7601u/mt7601u.h
 @@ -31,6 +31,8 @@
@@ -417,7 +421,22 @@ index 118d437..24e87b6 100644
  
  struct mt7601u_dma_buf {
  	struct urb *urb;
-@@ -166,6 +168,13 @@ struct mt7601u_dev {
+@@ -148,6 +150,14 @@ DECLARE_EWMA(rssi, 10, 4);
+  *			(accesses to RF and BBP).
+  * @hw_atomic_mutex:	ensures exclusive access to HW during critical
+  *			operations (power management, channel switch).
++ * @ap_beacon_work:	delayed work for AP TIM updates and buffered multicast
++ *			frame transmission.
++ * @ap_vif:		active AP interface, protected by @mutex.
++ * @ap_beacon_enabled:	whether hardware AP beaconing is currently active.
++ * @ap_sta_count:	number of associated stations on @ap_vif.
++ * @last_beacon:	cached TXWI and beacon payload for duplicate
++ *			suppression.
++ * @last_beacon_len:	byte length of @last_beacon, or 0 when invalid.
+  */
+ struct mt7601u_dev {
+ 	struct ieee80211_hw *hw;
+@@ -166,6 +176,13 @@ struct mt7601u_dev {
  
  	struct delayed_work cal_work;
  	struct delayed_work mac_work;
@@ -431,7 +450,7 @@ index 118d437..24e87b6 100644
  
  	struct workqueue_struct *stat_wq;
  	struct delayed_work stat_work;
-@@ -359,7 +368,13 @@ void mt7601u_mac_work(struct work_struct *work);
+@@ -359,7 +376,13 @@ void mt7601u_mac_work(struct work_struct *work);
  void mt7601u_mac_set_protection(struct mt7601u_dev *dev, bool legacy_prot,
  				int ht_mode);
  void mt7601u_mac_set_short_preamble(struct mt7601u_dev *dev, bool short_preamb);
@@ -447,5 +466,5 @@ index 118d437..24e87b6 100644
  mt7601u_mac_wcid_setup(struct mt7601u_dev *dev, u8 idx, u8 vif_idx, u8 *mac);
  void mt7601u_mac_set_ampdu_factor(struct mt7601u_dev *dev);
 -- 
-2.56.0
+2.56.1
 

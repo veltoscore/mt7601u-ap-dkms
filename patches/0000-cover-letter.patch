@@ -1,7 +1,7 @@
-From 940fb37ddfb7e98a6f6f3d8bddd9046190bb0328 Mon Sep 17 00:00:00 2001
+From a2dd11c0fd7bd216221c56aa0994c3e037d179cf Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Tue, 8 Dec 2026 17:16:07 +0800
-Subject: [PATCH wireless-next 0/2] wifi: mt7601u: add Access Point (AP) mode support
+Date: Sat, 12 Dec 2026 13:17:45 +0800
+Subject: [PATCH wireless-next v2 0/2] wifi: mt7601u: add Access Point (AP) mode support
 
 This series enables native single-interface mac80211 Access Point (AP)
 mode support for MediaTek/Ralink MT7601U USB Wi-Fi adapters.
@@ -24,20 +24,41 @@ Patch 2/2 implements single-VIF AP mode:
 
 Tested on:
 - Hardware: 148f:7601 (ASIC 76010001, MAC 76010500, firmware mt7601u.bin)
-- Kernel: Linux 7.2 (x86_64), compiled cleanly with W=1
+- Kernel: Linux 7.2 / 7.3 (x86_64), compiled cleanly with W=1
 - Userspace: hostapd (WPA2-PSK AES-CCMP) + dnsmasq
-- Clients: simultaneous Android and iOS clients under sustained traffic
+- Clients: up to 4 simultaneous clients (Android, iOS, Windows) under
+  sustained multi-GB traffic
+
+To: Jakub Kicinski <kuba@kernel.org>
+Cc: Felix Fietkau <nbd@nbd.name>
+Cc: Johannes Berg <johannes@sipsolutions.net>
+Cc: Kalle Valo <kvalo@kernel.org>
+Cc: Matthias Brugger <matthias.bgg@gmail.com>
+Cc: AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
+Cc: linux-wireless@vger.kernel.org
+Cc: linux-mediatek@lists.infradead.org
+Cc: linux-arm-kernel@lists.infradead.org
+Cc: linux-kernel@vger.kernel.org
+Signed-off-by: Veltos-Core <veltoscore@proton.me>
+
+---
+Changes in v2:
+- Document new struct mt7601u_dev fields in kernel-doc (mt7601u.h) to
+  resolve kdoc CI warnings.
+- Wrap two 81-column lines in mac.c and main.c to stay within 80 columns.
+- Include all get_maintainer.pl and blamed_fixes recipients in Cc.
+- Link to v1: https://patch.msgid.link/20261208-mt7601u-ap-mode-v1-0-75b40b6d04c3@proton.me
 
 Veltos-Core (2):
   wifi: mt7601u: write MT_BEACON_TIME_CFG on TSF enable
   wifi: mt7601u: add Access Point (AP) mode support
 
  drivers/net/wireless/mediatek/mt7601u/init.c  |   4 +-
- drivers/net/wireless/mediatek/mt7601u/mac.c   | 162 +++++++++++++++++-
- drivers/net/wireless/mediatek/mt7601u/main.c  |  78 ++++++++-
- .../net/wireless/mediatek/mt7601u/mt7601u.h   |  17 +-
- 4 files changed, 250 insertions(+), 11 deletions(-)
+ drivers/net/wireless/mediatek/mt7601u/mac.c   | 165 +++++++++++++++++-
+ drivers/net/wireless/mediatek/mt7601u/main.c  |  79 ++++++++-
+ .../net/wireless/mediatek/mt7601u/mt7601u.h   |  25 ++-
+ 4 files changed, 262 insertions(+), 11 deletions(-)
 
 -- 
-2.56.0
+2.56.1
 
