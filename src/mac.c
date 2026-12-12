@@ -391,10 +391,13 @@ void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 		mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
 
 		dev->ap_beacon_enabled = true;
-		if (dev->ap_sta_count)
+		if (dev->ap_sta_count) {
+			unsigned long delay = msecs_to_jiffies(interval);
+
 			ieee80211_queue_delayed_work(dev->hw,
 						     &dev->ap_beacon_work,
-						     msecs_to_jiffies(interval));
+						     delay);
+		}
 	} else {
 		dev->ap_beacon_enabled = false;
 		dev->last_beacon_len = 0;

@@ -283,10 +283,11 @@ mt7601u_sta_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		dev->ap_sta_count++;
 		if (dev->ap_sta_count == 1 && dev->ap_beacon_enabled) {
 			int interval = vif->bss_conf.beacon_int ?: 100;
+			unsigned long delay = msecs_to_jiffies(interval);
 
 			ieee80211_queue_delayed_work(dev->hw,
 						     &dev->ap_beacon_work,
-						     msecs_to_jiffies(interval));
+						     delay);
 		}
 	}
 

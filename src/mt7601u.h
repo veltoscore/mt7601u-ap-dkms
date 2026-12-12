@@ -150,6 +150,14 @@ DECLARE_EWMA(rssi, 10, 4);
  *			(accesses to RF and BBP).
  * @hw_atomic_mutex:	ensures exclusive access to HW during critical
  *			operations (power management, channel switch).
+ * @ap_beacon_work:	delayed work for AP TIM updates and buffered multicast
+ *			frame transmission.
+ * @ap_vif:		active AP interface, protected by @mutex.
+ * @ap_beacon_enabled:	whether hardware AP beaconing is currently active.
+ * @ap_sta_count:	number of associated stations on @ap_vif.
+ * @last_beacon:	cached TXWI and beacon payload for duplicate
+ *			suppression.
+ * @last_beacon_len:	byte length of @last_beacon, or 0 when invalid.
  */
 struct mt7601u_dev {
 	struct ieee80211_hw *hw;
