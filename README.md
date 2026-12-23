@@ -9,11 +9,12 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
 
 ## What was changed vs Linux v7.2
 See the upstream-ready 2-patch series in [`patches/`](patches/) and submission guide in [`UPSTREAM.md`](UPSTREAM.md):
-1. **Patch 1/2 (`mac.c`)**: Fix the missing `mt7601u_wr(dev, MT_BEACON_TIME_CFG, val)` write in `mt7601u_mac_config_tsf()` (`Fixes: c869f77d6abb`) and use STA sync mode (`SYNC_MODE = 1`) on the STA path.
-2. **Patch 2/2 (`init.c`, `mac.c`, `main.c`, `mt7601u.h`)**:
-   - Expose `BIT(NL80211_IFTYPE_AP)` in `wiphy->interface_modes` and initialize `ap_beacon_work`.
-   - Select free-running AP TSF mode (`MT_BEACON_TIME_CFG_SYNC_MODE = 3`), upload 4-byte-aligned beacon frames (`struct mt76_txwi` + payload) into hardware `MT_BEACON_BASE` (`0xc000`) with zero per-tick allocations, and zero TXWI in SRAM on disable.
-   - Refresh TIM beacons and flush bounded buffered multicast/broadcast frames (`MT7601U_MAX_BC_FRAMES = 8`) only while AP stations are associated (`ap_sta_count > 0`), with race-free work teardown.
+1. **Patch 1/2 (`mac.c`, `main.c`)**: Fix the missing `mt7601u_wr(dev, MT_BEACON_TIME_CFG, val)` write in `mt7601u_mac_config_tsf()` (`Fixes: c869f77d6abb`), select STA sync mode (`SYNC_MODE = 1`), clamp `beacon_int` to 4095 TU, guard `BSS_CHANGED_BEACON_INT` on a valid BSSID/interval, and ignore failed `~0U` USB reads.
+2. **Patch 2/2 (`init.c`, `mac.c`, `main.c`, `mcu.c`, `mt7601u.h`, `tx.c`)**:
+   - Expose `BIT(NL80211_IFTYPE_AP)` in `wiphy->interface_modes` and program `MT_MAC_BSSID_DW0/DW1` on AP interface add/enable.
+   - Select free-running AP TSF mode (`MT_BEACON_TIME_CFG_SYNC_MODE = 3`), upload 4-byte-aligned beacon templates (`ieee80211_beacon_get_template()`) into hardware `MT_BEACON_BASE` (`0xc000`) via endian-safe `mt7601u_burst_write_raw()`, abort beacon TX enable if upload fails, and zero TXWI in SRAM on disable.
+   - Implement event-driven `.set_tim` via a one-shot `ap_beacon_work` item with duplicate-write suppression and race-free teardown in `stop()`, `remove_interface()`, and `bss_info_changed()`.
+   - Set `MT_TXWI_FLAGS_TS` on outgoing Probe Response / Beacon frames, zero-allocate `dev->mon_wcid`, and route software-encrypted protected frames (including `AP_VLAN` group traffic) through `dev->mon_wcid` to prevent hardware double encryption.
    - Guard `mt7601u_rx_is_our_beacon()` against zeroed `ap_bssid` in AP mode.
 
 ## Tested Hardware & Environment

@@ -1,7 +1,7 @@
-From 81b5953599cbc295892b22803acedaaa9e97d279 Mon Sep 17 00:00:00 2001
+From cd84dd26f049ecc0fd351ac22fe4f6630ddd1c4b Mon Sep 17 00:00:00 2001
 From: Veltos-Core <veltoscore@proton.me>
-Date: Tue, 8 Dec 2026 17:16:07 +0800
-Subject: [PATCH wireless-next v2 1/2] wifi: mt7601u: write MT_BEACON_TIME_CFG
+Date: Wed, 23 Dec 2026 23:55:43 +0800
+Subject: [PATCH wireless-next v3 1/2] wifi: mt7601u: write MT_BEACON_TIME_CFG
  on TSF enable
 
 When enabling the TSF timer in mt7601u_mac_config_tsf(), the updated
@@ -12,17 +12,49 @@ Write the configured value to MT_BEACON_TIME_CFG and select STA
 infrastructure sync mode (SYNC_MODE = 1) rather than free-running
 AP mode (SYNC_MODE = 3) for the existing STA path.
 
+Now that hardware writes actually take effect:
+- Guard BSS_CHANGED_BEACON_INT on a non-zero BSSID and positive beacon
+  interval so suspend/resume reconfiguration does not re-enable TSF on
+  an unassociated STA interface immediately after BSS_CHANGED_BSSID
+  disables it.
+- Reject interval <= 0 on enable, clamp interval to the 16-bit 1/16 TU
+  field limit (4095 TU) to avoid wraparound to zero, and skip writes on
+  a failed (~0U) USB register read.
+
 Fixes: c869f77d6abb ("add mt7601u driver")
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 ---
- drivers/net/wireless/mediatek/mt7601u/mac.c | 4 +++-
- 1 file changed, 3 insertions(+), 1 deletion(-)
+ drivers/net/wireless/mediatek/mt7601u/mac.c  | 16 ++++++++++++++--
+ drivers/net/wireless/mediatek/mt7601u/main.c |  4 +++-
+ 2 files changed, 17 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/net/wireless/mediatek/mt7601u/mac.c b/drivers/net/wireless/mediatek/mt7601u/mac.c
-index ca9cf628e..e88980024 100644
+index ca9cf628e..319c96446 100644
 --- a/drivers/net/wireless/mediatek/mt7601u/mac.c
 +++ b/drivers/net/wireless/mediatek/mt7601u/mac.c
-@@ -280,8 +280,10 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, int interval)
+@@ -266,7 +266,14 @@ void mt7601u_mac_set_short_preamble(struct mt7601u_dev *dev, bool short_preamb)
+ 
+ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, int interval)
+ {
+-	u32 val = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
++	u32 val;
++
++	if (enable && interval <= 0)
++		return;
++
++	val = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
++	if (val == ~0U)
++		return;
+ 
+ 	val &= ~(MT_BEACON_TIME_CFG_TIMER_EN |
+ 		 MT_BEACON_TIME_CFG_SYNC_MODE |
+@@ -277,11 +284,16 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, int interval)
+ 		return;
+ 	}
+ 
++	interval = min_t(int, interval,
++			 FIELD_MAX(MT_BEACON_TIME_CFG_INTVAL) >> 4);
++
  	val &= ~MT_BEACON_TIME_CFG_INTVAL;
  	val |= FIELD_PREP(MT_BEACON_TIME_CFG_INTVAL, interval << 4) |
  		MT_BEACON_TIME_CFG_TIMER_EN |
@@ -34,6 +66,21 @@ index ca9cf628e..e88980024 100644
  }
  
  static void mt7601u_check_mac_err(struct mt7601u_dev *dev)
+diff --git a/drivers/net/wireless/mediatek/mt7601u/main.c b/drivers/net/wireless/mediatek/mt7601u/main.c
+index 05ba43e19..9e471f0a1 100644
+--- a/drivers/net/wireless/mediatek/mt7601u/main.c
++++ b/drivers/net/wireless/mediatek/mt7601u/main.c
+@@ -160,7 +160,9 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 		mt7601u_wr(dev, MT_LG_FBK_CFG1, 0x00002100);
+ 	}
+ 
+-	if (changed & BSS_CHANGED_BEACON_INT)
++	if (changed & BSS_CHANGED_BEACON_INT &&
++	    info->bssid && !is_zero_ether_addr(info->bssid) &&
++	    info->beacon_int > 0)
+ 		mt7601u_mac_config_tsf(dev, true, info->beacon_int);
+ 
+ 	if (changed & BSS_CHANGED_HT || changed & BSS_CHANGED_ERP_CTS_PROT)
 -- 
 2.56.1
 
