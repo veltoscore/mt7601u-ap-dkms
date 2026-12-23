@@ -32,7 +32,6 @@
 #define MT_RX_ORDER			3
 #define MT_RX_URB_SIZE			(PAGE_SIZE << MT_RX_ORDER)
 #define MT7601U_BCN_SLOT_SIZE		512
-#define MT7601U_MAX_BC_FRAMES		8
 
 struct mt7601u_dma_buf {
 	struct urb *urb;
@@ -150,11 +149,9 @@ DECLARE_EWMA(rssi, 10, 4);
  *			(accesses to RF and BBP).
  * @hw_atomic_mutex:	ensures exclusive access to HW during critical
  *			operations (power management, channel switch).
- * @ap_beacon_work:	delayed work for AP TIM updates and buffered multicast
- *			frame transmission.
+ * @ap_beacon_work:	work item for event-driven AP TIM beacon updates.
  * @ap_vif:		active AP interface, protected by @mutex.
  * @ap_beacon_enabled:	whether hardware AP beaconing is currently active.
- * @ap_sta_count:	number of associated stations on @ap_vif.
  * @last_beacon:	cached TXWI and beacon payload for duplicate
  *			suppression.
  * @last_beacon_len:	byte length of @last_beacon, or 0 when invalid.
@@ -176,11 +173,10 @@ struct mt7601u_dev {
 
 	struct delayed_work cal_work;
 	struct delayed_work mac_work;
-	struct delayed_work ap_beacon_work;
+	struct work_struct ap_beacon_work;
 
 	struct ieee80211_vif *ap_vif;
 	bool ap_beacon_enabled;
-	unsigned int ap_sta_count;
 	u8 last_beacon[MT7601U_BCN_SLOT_SIZE] __aligned(4);
 	u16 last_beacon_len;
 
@@ -344,6 +340,8 @@ int mt7601u_write_reg_pairs(struct mt7601u_dev *dev, u32 base,
 			    const struct mt76_reg_pair *data, int len);
 int mt7601u_burst_write_regs(struct mt7601u_dev *dev, u32 offset,
 			     const u32 *data, int n);
+int mt7601u_burst_write_raw(struct mt7601u_dev *dev, u32 offset,
+			    const void *data, int len);
 void mt7601u_addr_wr(struct mt7601u_dev *dev, const u32 offset, const u8 *addr);
 
 /* Init */
@@ -378,8 +376,8 @@ void mt7601u_mac_set_protection(struct mt7601u_dev *dev, bool legacy_prot,
 void mt7601u_mac_set_short_preamble(struct mt7601u_dev *dev, bool short_preamb);
 void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, bool ap,
 			    int interval);
-void mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
-			      struct ieee80211_vif *vif);
+int mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
+			     struct ieee80211_vif *vif);
 void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 				   struct ieee80211_vif *vif, bool enable);
 void mt7601u_ap_beacon_work(struct work_struct *work);

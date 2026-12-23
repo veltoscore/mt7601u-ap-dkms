@@ -268,7 +268,14 @@ void mt7601u_mac_set_short_preamble(struct mt7601u_dev *dev, bool short_preamb)
 void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, bool ap,
 			    int interval)
 {
-	u32 val = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
+	u32 val;
+
+	if (enable && interval <= 0)
+		return;
+
+	val = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
+	if (val == ~0U)
+		return;
 
 	val &= ~(MT_BEACON_TIME_CFG_TIMER_EN |
 		 MT_BEACON_TIME_CFG_SYNC_MODE |
@@ -279,6 +286,9 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, bool ap,
 		mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
 		return;
 	}
+
+	interval = min_t(int, interval,
+			 FIELD_MAX(MT_BEACON_TIME_CFG_INTVAL) >> 4);
 
 	val &= ~MT_BEACON_TIME_CFG_INTVAL;
 	val |= FIELD_PREP(MT_BEACON_TIME_CFG_INTVAL, interval << 4) |
@@ -292,8 +302,8 @@ void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, bool ap,
 	mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
 }
 
-void mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
-			      struct ieee80211_vif *vif)
+int mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
+			     struct ieee80211_vif *vif)
 {
 	struct mt76_vif *mvif = (struct mt76_vif *)vif->drv_priv;
 	struct ieee80211_tx_info *info;
@@ -301,19 +311,19 @@ void mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
 	struct sk_buff *skb;
 	u32 orig_reg, bcn_addr;
 	u16 rate_ctl;
-	int total_len;
+	int total_len, ret;
 	u8 nss;
 
-	skb = ieee80211_beacon_get(dev->hw, vif, 0);
+	skb = ieee80211_beacon_get_template(dev->hw, vif, NULL, 0);
 	if (!skb)
-		return;
+		return -ENOENT;
 
 	total_len = round_up(sizeof(txwi) + skb->len, 4);
 	if (total_len > MT7601U_BCN_SLOT_SIZE) {
 		dev_warn_once(dev->dev, "Beacon frame too large (%d bytes)\n",
 			      total_len);
 		dev_kfree_skb_any(skb);
-		return;
+		return -E2BIG;
 	}
 
 	info = IEEE80211_SKB_CB(skb);
@@ -334,50 +344,76 @@ void mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
 	    !memcmp(&txwi, dev->last_beacon, sizeof(txwi)) &&
 	    !memcmp(skb->data, dev->last_beacon + sizeof(txwi), skb->len)) {
 		dev_kfree_skb_any(skb);
-		return;
+		return 0;
 	}
 
+	dev->last_beacon_len = 0;
 	memcpy(dev->last_beacon, &txwi, sizeof(txwi));
 	memcpy(dev->last_beacon + sizeof(txwi), skb->data, skb->len);
 	memset(dev->last_beacon + sizeof(txwi) + skb->len, 0,
 	       total_len - sizeof(txwi) - skb->len);
-	dev->last_beacon_len = total_len;
 	dev_kfree_skb_any(skb);
+
+	if (test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		return -ENODEV;
 
 	bcn_addr = dev->beacon_offsets[mvif->idx];
 	orig_reg = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
+	if (orig_reg == ~0U)
+		return -EIO;
+
 	if (orig_reg & MT_BEACON_TIME_CFG_BEACON_TX)
 		mt7601u_wr(dev, MT_BEACON_TIME_CFG,
 			   orig_reg & ~MT_BEACON_TIME_CFG_BEACON_TX);
 
-	mt7601u_wr_copy(dev, bcn_addr, dev->last_beacon, total_len);
+	ret = mt7601u_burst_write_raw(dev, bcn_addr, dev->last_beacon,
+				      total_len);
+	if (ret)
+		return ret;
 
-	if (orig_reg & MT_BEACON_TIME_CFG_BEACON_TX)
-		mt7601u_wr(dev, MT_BEACON_TIME_CFG, orig_reg);
+	if ((orig_reg & MT_BEACON_TIME_CFG_BEACON_TX) ||
+	    dev->ap_beacon_enabled)
+		mt7601u_wr(dev, MT_BEACON_TIME_CFG,
+			   orig_reg | MT_BEACON_TIME_CFG_BEACON_TX);
+
+	dev->last_beacon_len = total_len;
+	return 0;
 }
 
 static void mt7601u_mac_clear_beacon(struct mt7601u_dev *dev,
 				     struct ieee80211_vif *vif)
 {
 	struct mt76_vif *mvif = (struct mt76_vif *)vif->drv_priv;
-	u32 zero_txwi[sizeof(struct mt76_txwi) / sizeof(u32)] = {};
+	static const u8 zero_txwi[sizeof(struct mt76_txwi)] = {};
 
-	mt7601u_wr_copy(dev, dev->beacon_offsets[mvif->idx], zero_txwi,
-			sizeof(zero_txwi));
+	mt7601u_burst_write_raw(dev, dev->beacon_offsets[mvif->idx], zero_txwi,
+				sizeof(zero_txwi));
 }
 
 void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 				   struct ieee80211_vif *vif, bool enable)
 {
 	int interval = vif->bss_conf.beacon_int ?: 100;
+	const u8 *bssid;
 	u32 val;
 
 	if (enable) {
-		dev->ap_vif = vif;
+		bssid = (vif->bss_conf.bssid &&
+			 !is_zero_ether_addr(vif->bss_conf.bssid)) ?
+			vif->bss_conf.bssid : vif->addr;
+		mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, bssid);
+
+		interval = clamp_t(int, interval, 1,
+				   FIELD_MAX(MT_BEACON_TIME_CFG_INTVAL) >> 4);
+
 		dev->last_beacon_len = 0;
-		mt7601u_mac_write_beacon(dev, vif);
+		if (mt7601u_mac_write_beacon(dev, vif))
+			return;
 
 		val = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
+		if (val == ~0U)
+			return;
+
 		val &= ~(MT_BEACON_TIME_CFG_INTVAL |
 			 MT_BEACON_TIME_CFG_TIMER_EN |
 			 MT_BEACON_TIME_CFG_SYNC_MODE |
@@ -390,16 +426,12 @@ void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 		       MT_BEACON_TIME_CFG_BEACON_TX;
 		mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
 
-		dev->ap_beacon_enabled = true;
-		if (dev->ap_sta_count) {
-			unsigned long delay = msecs_to_jiffies(interval);
-
-			ieee80211_queue_delayed_work(dev->hw,
-						     &dev->ap_beacon_work,
-						     delay);
-		}
+		dev->ap_vif = vif;
+		WRITE_ONCE(dev->ap_beacon_enabled, true);
 	} else {
-		dev->ap_beacon_enabled = false;
+		WRITE_ONCE(dev->ap_beacon_enabled, false);
+		if (dev->ap_vif == vif)
+			dev->ap_vif = NULL;
 		dev->last_beacon_len = 0;
 		mt7601u_mac_config_tsf(dev, false, true, 0);
 		if (!test_bit(MT7601U_STATE_REMOVED, &dev->state))
@@ -410,35 +442,12 @@ void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 void mt7601u_ap_beacon_work(struct work_struct *work)
 {
 	struct mt7601u_dev *dev = container_of(work, struct mt7601u_dev,
-					       ap_beacon_work.work);
-	struct ieee80211_tx_control control = {};
-	struct sk_buff *skb;
-	int interval, nframes = 0;
+					       ap_beacon_work);
 
 	mutex_lock(&dev->mutex);
-	if (!dev->ap_beacon_enabled || !dev->ap_vif ||
-	    test_bit(MT7601U_STATE_REMOVED, &dev->state)) {
-		mutex_unlock(&dev->mutex);
-		return;
-	}
-
-	mt7601u_mac_write_beacon(dev, dev->ap_vif);
-
-	while (nframes < MT7601U_MAX_BC_FRAMES &&
-	       (skb = ieee80211_get_buffered_bc(dev->hw, dev->ap_vif))) {
-		struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
-
-		info->control.vif = dev->ap_vif;
-		info->flags |= IEEE80211_TX_CTL_ASSIGN_SEQ;
-		mt7601u_tx(dev->hw, &control, skb);
-		nframes++;
-	}
-
-	if (dev->ap_sta_count || nframes == MT7601U_MAX_BC_FRAMES) {
-		interval = dev->ap_vif->bss_conf.beacon_int ?: 100;
-		ieee80211_queue_delayed_work(dev->hw, &dev->ap_beacon_work,
-					     msecs_to_jiffies(interval));
-	}
+	if (dev->ap_beacon_enabled && dev->ap_vif &&
+	    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		mt7601u_mac_write_beacon(dev, dev->ap_vif);
 	mutex_unlock(&dev->mutex);
 }
 
