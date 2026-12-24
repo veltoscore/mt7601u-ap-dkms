@@ -72,11 +72,18 @@ static int mt7601u_add_interface(struct ieee80211_hw *hw,
 		idx = 1 + (((dev->macaddr[0] ^ vif->addr[0]) >> 2) & 7);
 
 	/* AP-Client mode: BSS 0..7 for AP, BSS 8..15 for STA */
-	if (vif->type == NL80211_IFTYPE_STATION)
-		idx += 8;
+	if (vif->type == NL80211_IFTYPE_STATION) {
+		if (idx > 7 || (dev->vif_mask & BIT(idx + 8))) {
+			u8 sta_mask = dev->vif_mask >> 8;
 
-	if ((dev->vif_mask & BIT(idx)) ||
-	    (vif->type != NL80211_IFTYPE_STATION && idx > 7)) {
+			if (sta_mask == 0xff) {
+				mutex_unlock(&dev->mutex);
+				return -EBUSY;
+			}
+			idx = ffz(sta_mask);
+		}
+		idx += 8;
+	} else if (idx > 7 || (dev->vif_mask & BIT(idx))) {
 		mutex_unlock(&dev->mutex);
 		return -EBUSY;
 	}
@@ -165,6 +172,10 @@ static int mt7601u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	mutex_lock(&dev->mutex);
 
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
+		if (dev->beacon_mask &&
+		    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
+			mt7601u_wr(dev, MT_BCN_BYPASS_MASK, 0xffff);
+
 		ieee80211_stop_queues(hw);
 		ret = mt7601u_phy_set_channel(dev, &hw->conf.chandef);
 		ieee80211_wake_queues(hw);
@@ -172,7 +183,7 @@ static int mt7601u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 		dev->pre_tbtt_paused = false;
 		if (!ret && resume_tbtt && dev->beacon_mask &&
 		    !test_bit(MT7601U_STATE_SCANNING, &dev->state))
-			mt7601u_start_pre_tbtt_timer(dev);
+			queue_work(system_highpri_wq, &dev->pre_tbtt_work);
 	}
 
 	mutex_unlock(&dev->mutex);
@@ -252,10 +263,17 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		dev->beacon_int = interval;
 		if (vif->type == NL80211_IFTYPE_AP) {
 			if (!(changed & BSS_CHANGED_BEACON_ENABLED) &&
-			    dev->beacon_mask)
-				mt76_rmw_field(dev, MT_BEACON_TIME_CFG,
-					       MT_BEACON_TIME_CFG_INTVAL,
-					       interval << 4);
+			    dev->beacon_mask) {
+				u32 iv = FIELD_PREP(MT_BEACON_TIME_CFG_INTVAL,
+						    interval << 4);
+				u32 val = mt7601u_rr(dev, MT_BEACON_TIME_CFG);
+
+				if (val != ~0U) {
+					val &= ~MT_BEACON_TIME_CFG_INTVAL;
+					mt7601u_wr(dev, MT_BEACON_TIME_CFG,
+						   val | iv);
+				}
+			}
 		} else if (!dev->beacon_mask && info->bssid &&
 			   !is_zero_ether_addr(info->bssid)) {
 			mt7601u_mac_config_tsf(dev, true, false, interval);
