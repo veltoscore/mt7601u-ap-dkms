@@ -1,51 +1,14 @@
-# Submitting Upstream to Linux `wireless-next`
+# Upstream Status (Archived — Out-of-Tree Only)
 
-The `patches/` directory contains a clean, bisectable 2-patch `wireless-next` v4 series formatted against Linux `wireless-next` (`drivers/net/wireless/mediatek/mt7601u/`):
+AP mode support for `mt7601u` was submitted (`v1`–`v4`) to `linux-wireless` and **explicitly rejected (`Nacked-by`)** by the `mt7601u` maintainer, Jakub Kicinski:
 
-1. [`patches/0000-cover-letter.patch`](patches/0000-cover-letter.patch) — v4 series overview, changelog, & hardware test report.
-2. [`patches/0001-wifi-mt7601u-write-MT_BEACON_TIME_CFG-on-TSF-enable.patch`](patches/0001-wifi-mt7601u-write-MT_BEACON_TIME_CFG-on-TSF-enable.patch) — standalone bugfix (`Fixes: c869f77d6abb ("add mt7601u driver")`) adding the missing `MT_BEACON_TIME_CFG` register write, STA `SYNC_MODE = 1`, 4095 TU clamping, `~0U` read guard, and unassociated STA `BSS_CHANGED_BEACON_INT` guard.
-3. [`patches/0002-wifi-mt7601u-add-Access-Point-AP-mode-support.patch`](patches/0002-wifi-mt7601u-add-Access-Point-AP-mode-support.patch) — single-VIF `NL80211_IFTYPE_AP` implementation (`.set_tim`, endian-safe raw SRAM write, AP BSSID, Probe Response TSF, `AP_VLAN` SW-crypto routing).
+- **Maintainer Nack (v3):** https://lore.kernel.org/r/20261223084939.7beeee79@kernel.org
+- **v4 submission & withdrawal:** https://lore.kernel.org/linux-wireless/20261224-mt7601u-ap-mode-v4-0-737ce73381dd@proton.me/
 
-## Verification Checklist
-- Both Patch 1/2 (standalone) and Patch 2/2 compile with **0 errors and 0 warnings** under `W=1`.
-- Checked with official Linux kernel `scripts/checkpatch.pl --strict` (**0 errors, 0 checks**; only the expected `--no-tree` notice on commit hash lookup outside a full kernel git tree).
+## Why AP Mode Is Not Accepted Upstream
+MT7601U over USB lacks a hardware TBTT / beacondone interrupt needed to release buffered broadcast/multicast frames deterministically after a DTIM beacon, and its SRAM beacon engine does not decrement `dtim_count` per TBTT. Mainline `mt7601u` intentionally leaves out `NL80211_IFTYPE_AP` because these USB chips cannot satisfy full AP power-save broadcast/multicast semantics.
 
-## Maintainers & Mailing List (`MAINTAINERS`)
-- **Maintainer (`To:`):** `Jakub Kicinski <kuba@kernel.org>`
-- **Wireless Maintainer (`Cc:`):** `Johannes Berg <johannes@sipsolutions.net>`
-- **List (`Cc:`):** `linux-wireless@vger.kernel.org`
-- **Kernel List (`Cc:`):** `linux-kernel@vger.kernel.org`
+**Do not re-submit AP mode patches for `mt7601u` to `linux-wireless`.**
 
-## Option 1: Sending with `b4` Web Relay (no SMTP required)
-Ideal when using webmail providers without direct SMTP (such as Proton Mail Free):
-
-```bash
-git clone --depth=50 https://git.kernel.org/pub/scm/linux/kernel/git/wireless/wireless-next.git
-cd wireless-next
-b4 prep -n mt7601u-ap-mode
-git am /path/to/mt7601u-ap-dkms/patches/0001-*.patch \
-       /path/to/mt7601u-ap-dkms/patches/0002-*.patch
-
-# Verify in full kernel tree
-./scripts/checkpatch.pl --strict HEAD~2..HEAD
-b4 prep --auto-to-cc
-
-# Register web-relay token once, then dry-run before sending
-b4 send --web-auth-new
-b4 send --dry-run -o /tmp/b4-out
-b4 send
-```
-
-## Option 2: Sending with `git send-email` (SMTP)
-Always inspect headers with `--dry-run` first:
-
-```bash
-git send-email --dry-run \
-  --to="Jakub Kicinski <kuba@kernel.org>" \
-  --cc="Johannes Berg <johannes@sipsolutions.net>" \
-  --cc="linux-wireless@vger.kernel.org" \
-  --cc="linux-kernel@vger.kernel.org" \
-  patches/0000-cover-letter.patch \
-  patches/0001-wifi-mt7601u-write-MT_BEACON_TIME_CFG-on-TSF-enable.patch \
-  patches/0002-wifi-mt7601u-add-Access-Point-AP-mode-support.patch
-```
+## Archived Patch Snapshot
+The [`patches/`](patches/) directory is kept strictly as a historical archive of the `v4` series formatted against Linux `wireless-next`. Subsequent out-of-tree fixes (such as `cal_work` synchronization on AP start, single-retry torn-beacon protection, and the `mt7601u_set_key()` group-key clear fix) live directly in [`src/`](src/).
