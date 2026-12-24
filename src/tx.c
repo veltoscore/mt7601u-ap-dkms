@@ -203,7 +203,6 @@ void mt7601u_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control,
 	struct ieee80211_vif *vif = info->control.vif;
 	struct ieee80211_sta *sta = control->sta;
 	bool has_hw_key = !!info->control.hw_key;
-	bool use_wiv;
 	struct ieee80211_hdr *hdr;
 	struct mt76_sta *msta = NULL;
 	struct mt76_wcid *wcid = dev->mon_wcid;
@@ -227,18 +226,19 @@ void mt7601u_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control,
 	}
 
 	hw_key_idx = READ_ONCE(wcid->hw_key_idx);
-	use_wiv = !has_hw_key || hw_key_idx == 0xff;
 	hdr = (struct ieee80211_hdr *)skb->data;
 	if (!has_hw_key && (!sta || hw_key_idx != 0xff) &&
-	    ieee80211_has_protected(hdr->frame_control))
+	    ieee80211_has_protected(hdr->frame_control)) {
 		wcid = dev->mon_wcid;
+		hw_key_idx = 0xff;
+	}
 
 	txwi = mt7601u_push_txwi(dev, skb, sta, wcid, pkt_len);
 
 	BUILD_BUG_ON(ARRAY_SIZE(info->status.status_driver_data) < 1);
 	info->status.status_driver_data[0] = (void *)(unsigned long)pkt_len;
 
-	if (mt7601u_dma_enqueue_tx(dev, skb, hw_q, use_wiv))
+	if (mt7601u_dma_enqueue_tx(dev, skb, hw_q, hw_key_idx == 0xff))
 		return;
 
 	trace_mt_tx(dev, skb, msta, txwi);

@@ -371,17 +371,21 @@ int mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
 	if (ret && !test_bit(MT7601U_STATE_REMOVED, &dev->state))
 		ret = mt7601u_burst_write_raw(dev, bcn_addr, dev->last_beacon,
 					      total_len);
-	if (ret)
+	if (ret) {
+		if (orig_reg & MT_BEACON_TIME_CFG_BEACON_TX)
+			dev->ap_beacon_paused = true;
 		return ret;
+	}
 
 	dev->last_beacon_len = total_len;
 
 	if (((orig_reg & MT_BEACON_TIME_CFG_BEACON_TX) ||
-	     (dev->ap_beacon_enabled &&
-	      (orig_reg & MT_BEACON_TIME_CFG_TIMER_EN))) &&
-	    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
+	     dev->ap_beacon_paused) &&
+	    !test_bit(MT7601U_STATE_REMOVED, &dev->state)) {
+		dev->ap_beacon_paused = false;
 		mt7601u_wr(dev, MT_BEACON_TIME_CFG,
 			   orig_reg | MT_BEACON_TIME_CFG_BEACON_TX);
+	}
 
 	return 0;
 }
@@ -407,6 +411,7 @@ void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 
 	if (!enable) {
 		WRITE_ONCE(dev->ap_beacon_enabled, false);
+		dev->ap_beacon_paused = false;
 		if (dev->ap_vif == vif)
 			dev->ap_vif = NULL;
 		dev->last_beacon_len = 0;
@@ -449,6 +454,7 @@ void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 	       MT_BEACON_TIME_CFG_TBTT_EN |
 	       MT_BEACON_TIME_CFG_BEACON_TX;
 	mt7601u_wr(dev, MT_BEACON_TIME_CFG, val);
+	dev->ap_beacon_paused = false;
 	return;
 
 err_restore:

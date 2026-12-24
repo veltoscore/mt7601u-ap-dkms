@@ -153,6 +153,8 @@ DECLARE_EWMA(rssi, 10, 4);
  * @ap_vif:		active AP interface, protected by @mutex.
  * @ap_mode:		whether an AP interface is currently active.
  * @ap_beacon_enabled:	whether hardware AP beaconing is currently active.
+ * @ap_beacon_paused:	whether live AP beacon TX was paused after a failed
+ *			SRAM write and should be re-enabled on next success.
  * @last_beacon:	cached TXWI and beacon payload for duplicate
  *			suppression.
  * @last_beacon_len:	byte length of @last_beacon, or 0 when invalid.
@@ -179,6 +181,7 @@ struct mt7601u_dev {
 	struct ieee80211_vif *ap_vif;
 	bool ap_mode;
 	bool ap_beacon_enabled;
+	bool ap_beacon_paused;
 	u8 last_beacon[MT7601U_BCN_SLOT_SIZE] __aligned(4);
 	u16 last_beacon_len;
 

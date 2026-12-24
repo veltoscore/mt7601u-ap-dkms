@@ -35,6 +35,7 @@ static void mt7601u_stop(struct ieee80211_hw *hw, bool suspend)
 	mutex_lock(&dev->mutex);
 	WRITE_ONCE(dev->ap_beacon_enabled, false);
 	WRITE_ONCE(dev->ap_mode, false);
+	dev->ap_beacon_paused = false;
 	dev->ap_vif = NULL;
 	dev->last_beacon_len = 0;
 	mutex_unlock(&dev->mutex);
