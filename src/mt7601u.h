@@ -137,6 +137,18 @@ enum {
 
 DECLARE_EWMA(rssi, 10, 4);
 
+struct mt7601u_ap_stats {
+	u64 pre_tbtt_runs;
+	u64 bcn_written;
+	u64 bcn_write_err;
+	u64 bc_mc_written;
+	u64 bc_mc_err;
+	u64 tbtt_read_err;
+	u64 tbtt_late_rollover;
+	u32 tbtt_max_work_us;
+	atomic_t mcu_cmd_err;
+};
+
 /**
  * struct mt7601u_dev - adapter structure
  * @lock:		protects @wcid->tx_rate.
@@ -163,6 +175,7 @@ DECLARE_EWMA(rssi, 10, 4);
  * @pre_tbtt_paused:	suppresses pre-TBTT timer rearming during scan/chanchg.
  * @ap_mode:		whether at least one AP interface is currently active.
  * @bcn_buf:		scratch buffer for TXWI and beacon/bc/mc SRAM uploads.
+ * @ap_stats:		diagnostic counters for pre-TBTT and DTIM telemetry.
  */
 struct mt7601u_dev {
 	struct ieee80211_hw *hw;
@@ -193,6 +206,7 @@ struct mt7601u_dev {
 	bool pre_tbtt_paused;
 	bool ap_mode;
 	u8 bcn_buf[MT7601U_BCN_SLOT_SIZE] __aligned(4);
+	struct mt7601u_ap_stats ap_stats;
 
 	struct workqueue_struct *stat_wq;
 	struct delayed_work stat_work;

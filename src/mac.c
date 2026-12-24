@@ -536,6 +536,7 @@ static void mt7601u_restart_pre_tbtt_timer(struct mt7601u_dev *dev)
 
 	reg = mt7601u_rr(dev, MT_TBTT_TIMER_CFG);
 	if (reg == ~0U) {
+		dev->ap_stats.tbtt_read_err++;
 		delay_us = interval_us;
 	} else {
 		tbtt = FIELD_GET(MT_TBTT_TIMER_VAL, reg) * 64;
@@ -551,6 +552,7 @@ static void mt7601u_restart_pre_tbtt_timer(struct mt7601u_dev *dev)
 				delay_us = interval_us;
 		} else {
 			/* Rolled over past TBTT: counting down to next TBTT */
+			dev->ap_stats.tbtt_late_rollover++;
 			if (tbtt > MT7601U_PRE_TBTT_USEC)
 				delay_us = tbtt - MT7601U_PRE_TBTT_USEC;
 			else
@@ -579,6 +581,8 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 	};
 	u32 flags = IEEE80211_IFACE_ITER_RESUME_ALL;
 	struct sk_buff *skb;
+	ktime_t start_kt;
+	u32 elapsed_us;
 	int slot_cnt = 0;
 
 	mutex_lock(&dev->mutex);
@@ -589,6 +593,8 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 		return;
 	}
 
+	start_kt = ktime_get();
+	dev->ap_stats.pre_tbtt_runs++;
 	__skb_queue_head_init(&data.q);
 
 	mt7601u_resync_beacon_timer(dev);
@@ -600,8 +606,12 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 						   mt7601u_bcn_iter, &data);
 
 	while ((skb = __skb_dequeue(&data.q)) != NULL) {
-		if (!mt7601u_mac_write_bcn_slot(dev, slot_cnt, skb))
+		if (!mt7601u_mac_write_bcn_slot(dev, slot_cnt, skb)) {
 			slot_cnt++;
+			dev->ap_stats.bcn_written++;
+		} else {
+			dev->ap_stats.bcn_write_err++;
+		}
 		dev_kfree_skb_any(skb);
 	}
 
@@ -610,8 +620,12 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 					    MT7601U_N_BCN_SLOTS - slot_cnt);
 
 		while ((skb = __skb_dequeue(&data.q)) != NULL) {
-			if (!mt7601u_mac_write_bcn_slot(dev, slot_cnt, skb))
+			if (!mt7601u_mac_write_bcn_slot(dev, slot_cnt, skb)) {
 				slot_cnt++;
+				dev->ap_stats.bc_mc_written++;
+			} else {
+				dev->ap_stats.bc_mc_err++;
+			}
 			dev_kfree_skb_any(skb);
 		}
 	}
@@ -622,6 +636,10 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 		mt7601u_wr(dev, MT_BCN_BYPASS_MASK, mask & 0xffff);
 		mt7601u_restart_pre_tbtt_timer(dev);
 	}
+
+	elapsed_us = (u32)ktime_us_delta(ktime_get(), start_kt);
+	if (elapsed_us > dev->ap_stats.tbtt_max_work_us)
+		dev->ap_stats.tbtt_max_work_us = elapsed_us;
 
 	mutex_unlock(&dev->mutex);
 }

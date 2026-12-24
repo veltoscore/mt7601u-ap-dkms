@@ -136,6 +136,7 @@ mt7601u_mcu_msg_send(struct mt7601u_dev *dev, struct sk_buff *skb,
 	trace_mt_submit_urb_sync(dev, cmd_pipe, skb->len);
 	ret = usb_bulk_msg(usb_dev, cmd_pipe, skb->data, skb->len, &sent, 500);
 	if (ret) {
+		atomic_inc(&dev->ap_stats.mcu_cmd_err);
 		dev_err(dev->dev, "Error: send MCU cmd failed:%d\n", ret);
 		goto out;
 	}

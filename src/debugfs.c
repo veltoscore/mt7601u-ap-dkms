@@ -76,6 +76,40 @@ mt7601u_ampdu_stat_show(struct seq_file *file, void *data)
 DEFINE_SHOW_ATTRIBUTE(mt7601u_ampdu_stat);
 
 static int
+mt7601u_ap_stat_show(struct seq_file *file, void *data)
+{
+	struct mt7601u_dev *dev = file->private;
+
+	mutex_lock(&dev->mutex);
+	seq_printf(file, "vif_mask:\t\t0x%04x\n", dev->vif_mask);
+	seq_printf(file, "beacon_mask:\t\t0x%02x\n", dev->beacon_mask);
+	seq_printf(file, "ap_count:\t\t%u\n", dev->ap_count);
+	seq_printf(file, "ap_mode:\t\t%u\n", READ_ONCE(dev->ap_mode));
+	seq_printf(file, "beacon_int:\t\t%u TU\n", dev->beacon_int);
+	seq_printf(file, "pre_tbtt_runs:\t\t%llu\n",
+		   dev->ap_stats.pre_tbtt_runs);
+	seq_printf(file, "bcn_written:\t\t%llu\n", dev->ap_stats.bcn_written);
+	seq_printf(file, "bcn_write_err:\t\t%llu\n",
+		   dev->ap_stats.bcn_write_err);
+	seq_printf(file, "bc_mc_written:\t\t%llu\n",
+		   dev->ap_stats.bc_mc_written);
+	seq_printf(file, "bc_mc_err:\t\t%llu\n", dev->ap_stats.bc_mc_err);
+	seq_printf(file, "tbtt_read_err:\t\t%llu\n",
+		   dev->ap_stats.tbtt_read_err);
+	seq_printf(file, "tbtt_late_rollover:\t%llu\n",
+		   dev->ap_stats.tbtt_late_rollover);
+	seq_printf(file, "tbtt_max_work_us:\t%u\n",
+		   dev->ap_stats.tbtt_max_work_us);
+	seq_printf(file, "mcu_cmd_err:\t\t%d\n",
+		   atomic_read(&dev->ap_stats.mcu_cmd_err));
+	mutex_unlock(&dev->mutex);
+
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(mt7601u_ap_stat);
+
+static int
 mt7601u_eeprom_param_show(struct seq_file *file, void *data)
 {
 	struct mt7601u_dev *dev = file->private;
@@ -134,5 +168,6 @@ void mt7601u_init_debugfs(struct mt7601u_dev *dev)
 	debugfs_create_u32("regidx", 0600, dir, &dev->debugfs_reg);
 	debugfs_create_file("regval", 0600, dir, dev, &fops_regval);
 	debugfs_create_file("ampdu_stat", 0400, dir, dev, &mt7601u_ampdu_stat_fops);
+	debugfs_create_file("ap_stat", 0400, dir, dev, &mt7601u_ap_stat_fops);
 	debugfs_create_file("eeprom_param", 0400, dir, dev, &mt7601u_eeprom_param_fops);
 }
