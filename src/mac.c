@@ -498,7 +498,8 @@ void mt7601u_start_pre_tbtt_timer(struct mt7601u_dev *dev)
 		return;
 	}
 
-	tbtt = FIELD_GET(MT_TBTT_TIMER_VAL, reg) * 32;
+	/* MT_TBTT_TIMER_CFG counts down in 1/16 TU (64 us) ticks on MT7601U */
+	tbtt = FIELD_GET(MT_TBTT_TIMER_VAL, reg) * 64;
 	if (tbtt > interval_us)
 		tbtt = interval_us;
 
@@ -527,7 +528,7 @@ static void mt7601u_restart_pre_tbtt_timer(struct mt7601u_dev *dev)
 	if (reg == ~0U) {
 		delay_us = interval_us;
 	} else {
-		tbtt = FIELD_GET(MT_TBTT_TIMER_VAL, reg) * 32;
+		tbtt = FIELD_GET(MT_TBTT_TIMER_VAL, reg) * 64;
 		if (tbtt > interval_us)
 			tbtt = interval_us;
 
