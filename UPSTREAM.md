@@ -1,8 +1,8 @@
 # Submitting Upstream to Linux `wireless-next`
 
-The `patches/` directory contains a clean, bisectable 2-patch `wireless-next` v3 series formatted against Linux `wireless-next` (`drivers/net/wireless/mediatek/mt7601u/`):
+The `patches/` directory contains a clean, bisectable 2-patch `wireless-next` v4 series formatted against Linux `wireless-next` (`drivers/net/wireless/mediatek/mt7601u/`):
 
-1. [`patches/0000-cover-letter.patch`](patches/0000-cover-letter.patch) — v3 series overview, changelog, & hardware test report.
+1. [`patches/0000-cover-letter.patch`](patches/0000-cover-letter.patch) — v4 series overview, changelog, & hardware test report.
 2. [`patches/0001-wifi-mt7601u-write-MT_BEACON_TIME_CFG-on-TSF-enable.patch`](patches/0001-wifi-mt7601u-write-MT_BEACON_TIME_CFG-on-TSF-enable.patch) — standalone bugfix (`Fixes: c869f77d6abb ("add mt7601u driver")`) adding the missing `MT_BEACON_TIME_CFG` register write, STA `SYNC_MODE = 1`, 4095 TU clamping, `~0U` read guard, and unassociated STA `BSS_CHANGED_BEACON_INT` guard.
 3. [`patches/0002-wifi-mt7601u-add-Access-Point-AP-mode-support.patch`](patches/0002-wifi-mt7601u-add-Access-Point-AP-mode-support.patch) — single-VIF `NL80211_IFTYPE_AP` implementation (`.set_tim`, endian-safe raw SRAM write, AP BSSID, Probe Response TSF, `AP_VLAN` SW-crypto routing).
 

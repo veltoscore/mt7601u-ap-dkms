@@ -1,5 +1,5 @@
 From: Veltos-Core <veltoscore@proton.me>
-Subject: [PATCH wireless-next v3 0/2] wifi: mt7601u: add Access Point (AP) mode support
+Subject: [PATCH wireless-next v4 0/2] wifi: mt7601u: add Access Point (AP) mode support
 
 This series enables native single-interface mac80211 Access Point (AP)
 mode support for MediaTek/Ralink MT7601U USB Wi-Fi adapters.
@@ -46,6 +46,22 @@ Cc: linux-kernel@vger.kernel.org
 Signed-off-by: Veltos-Core <veltoscore@proton.me>
 
 ---
+Changes in v4:
+- Patch 2/2: capture info->control.hw_key before writing
+  info->status.status_driver_data[0] (they alias in the tx_info union on
+  64-bit) and unconditionally route protected frames without hw_key to
+  dev->mon_wcid to eliminate the unlocked wcid->hw_key_idx TOCTOU race.
+- Patch 2/2: restore MT_BEACON_TIME_CFG_BEACON_TX after transient
+  mt7601u_burst_write_raw() errors during live beacon/TIM updates while
+  leaving last_beacon_len cleared for retry.
+- Patch 2/2: set dev->ap_vif and dev->ap_beacon_enabled before uploading
+  the beacon in mt7601u_mac_set_beacon_enable() (restoring previous state
+  on failure) so concurrent mt7601u_set_tim() updates are not dropped.
+- Patch 2/2: track AP mode via dev->ap_mode, skip STA-only
+  mt7601u_agc_tune() and RX avg_rssi updates in AP mode, and reset BBP
+  R66 to the sensitive AP baseline via mt7601u_agc_reset_ap().
+- Link to v3: https://patch.msgid.link/20261224-mt7601u-ap-mode-v3-0-85e71a813470@proton.me
+
 Changes in v3:
 - Patch 1/2: guard BSS_CHANGED_BEACON_INT on non-zero BSSID and positive
   beacon_int so unassociated STA interfaces do not re-enable TSF after
@@ -78,9 +94,10 @@ Veltos-Core (2):
   wifi: mt7601u: add Access Point (AP) mode support
 
  drivers/net/wireless/mediatek/mt7601u/init.c    |  12 +-
- drivers/net/wireless/mediatek/mt7601u/mac.c     | 176 +++++++++++++++++++++++-
- drivers/net/wireless/mediatek/mt7601u/main.c    |  78 ++++++++++-
+ drivers/net/wireless/mediatek/mt7601u/mac.c     | 190 +++++++++++++++++++++++-
+ drivers/net/wireless/mediatek/mt7601u/main.c    |  83 ++++++++++-
  drivers/net/wireless/mediatek/mt7601u/mcu.c     |  38 +++++
- drivers/net/wireless/mediatek/mt7601u/mt7601u.h |  23 +++-
- drivers/net/wireless/mediatek/mt7601u/tx.c      |  19 ++-
- 6 files changed, 330 insertions(+), 16 deletions(-)
+ drivers/net/wireless/mediatek/mt7601u/mt7601u.h |  26 +++-
+ drivers/net/wireless/mediatek/mt7601u/phy.c     |  10 +-
+ drivers/net/wireless/mediatek/mt7601u/tx.c      |  24 ++-
+ 7 files changed, 362 insertions(+), 21 deletions(-)
