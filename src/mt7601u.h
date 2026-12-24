@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <linux/device.h>
 #include <linux/mutex.h>
+#include <linux/hrtimer.h>
 #include <linux/usb.h>
 #include <linux/completion.h>
 #include <net/mac80211.h>
@@ -31,7 +32,9 @@
 #define MT_USB_AGGR_TIMEOUT		0x80 /* * 33ns */
 #define MT_RX_ORDER			3
 #define MT_RX_URB_SIZE			(PAGE_SIZE << MT_RX_ORDER)
-#define MT7601U_BCN_SLOT_SIZE		512
+#define MT7601U_N_BCN_SLOTS		5
+#define MT7601U_BCN_SLOT_SIZE		((8192 / MT7601U_N_BCN_SLOTS) & ~63)
+#define MT7601U_PRE_TBTT_USEC		8000
 
 struct mt7601u_dma_buf {
 	struct urb *urb;
@@ -149,15 +152,17 @@ DECLARE_EWMA(rssi, 10, 4);
  *			(accesses to RF and BBP).
  * @hw_atomic_mutex:	ensures exclusive access to HW during critical
  *			operations (power management, channel switch).
- * @ap_beacon_work:	work item for event-driven AP TIM beacon updates.
- * @ap_vif:		active AP interface, protected by @mutex.
- * @ap_mode:		whether an AP interface is currently active.
- * @ap_beacon_enabled:	whether hardware AP beaconing is currently active.
- * @ap_beacon_paused:	whether live AP beacon TX was paused after a failed
- *			SRAM write and should be re-enabled on next success.
- * @last_beacon:	cached TXWI and beacon payload for duplicate
- *			suppression.
- * @last_beacon_len:	byte length of @last_beacon, or 0 when invalid.
+ * @pre_tbtt_timer:	hrtimer synchronized to hardware TBTT for USB beacons.
+ * @pre_tbtt_work:	work item uploading beacons and DTIM bc/mc frames.
+ * @macaddr_list:	per-VIF local MAC address list advertised to mac80211.
+ * @vif_mask:		bitmask of active VIF indices (0..7 AP, 8..15 STA).
+ * @beacon_mask:	bitmask of active beaconing AP VIF indices (0..7).
+ * @ap_count:		number of currently active AP interfaces.
+ * @beacon_int:		active beacon interval in TU.
+ * @tbtt_count:		TBTT tick counter for 64-TBTT drift resynchronization.
+ * @pre_tbtt_paused:	suppresses pre-TBTT timer rearming during scan/chanchg.
+ * @ap_mode:		whether at least one AP interface is currently active.
+ * @bcn_buf:		scratch buffer for TXWI and beacon/bc/mc SRAM uploads.
  */
 struct mt7601u_dev {
 	struct ieee80211_hw *hw;
@@ -176,14 +181,18 @@ struct mt7601u_dev {
 
 	struct delayed_work cal_work;
 	struct delayed_work mac_work;
-	struct work_struct ap_beacon_work;
+	struct hrtimer pre_tbtt_timer;
+	struct work_struct pre_tbtt_work;
 
-	struct ieee80211_vif *ap_vif;
+	struct mac_address macaddr_list[8];
+	u16 vif_mask;
+	u8 beacon_mask;
+	u8 ap_count;
+	u16 beacon_int;
+	u8 tbtt_count;
+	bool pre_tbtt_paused;
 	bool ap_mode;
-	bool ap_beacon_enabled;
-	bool ap_beacon_paused;
-	u8 last_beacon[MT7601U_BCN_SLOT_SIZE] __aligned(4);
-	u16 last_beacon_len;
+	u8 bcn_buf[MT7601U_BCN_SLOT_SIZE] __aligned(4);
 
 	struct workqueue_struct *stat_wq;
 	struct delayed_work stat_work;
@@ -382,11 +391,13 @@ void mt7601u_mac_set_protection(struct mt7601u_dev *dev, bool legacy_prot,
 void mt7601u_mac_set_short_preamble(struct mt7601u_dev *dev, bool short_preamb);
 void mt7601u_mac_config_tsf(struct mt7601u_dev *dev, bool enable, bool ap,
 			    int interval);
-int mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
-			     struct ieee80211_vif *vif);
+void mt7601u_mac_set_bssid(struct mt7601u_dev *dev, u8 idx, const u8 *addr);
 void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 				   struct ieee80211_vif *vif, bool enable);
-void mt7601u_ap_beacon_work(struct work_struct *work);
+void mt7601u_pre_tbtt_work(struct work_struct *work);
+enum hrtimer_restart mt7601u_pre_tbtt_interrupt(struct hrtimer *timer);
+void mt7601u_start_pre_tbtt_timer(struct mt7601u_dev *dev);
+void mt7601u_stop_pre_tbtt_timer(struct mt7601u_dev *dev);
 void
 mt7601u_mac_wcid_setup(struct mt7601u_dev *dev, u8 idx, u8 vif_idx, u8 *mac);
 void mt7601u_mac_set_ampdu_factor(struct mt7601u_dev *dev);

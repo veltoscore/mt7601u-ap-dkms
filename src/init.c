@@ -139,7 +139,7 @@ mt76_init_beacon_offsets(struct mt7601u_dev *dev)
 	u32 regs[4] = {};
 	int i;
 
-	for (i = 0; i < 16; i++) {
+	for (i = 0; i < MT7601U_N_BCN_SLOTS; i++) {
 		u16 addr = dev->beacon_offsets[i];
 
 		regs[i / 4] |= ((addr - base) / 64) << (8 * (i % 4));
@@ -147,6 +147,8 @@ mt76_init_beacon_offsets(struct mt7601u_dev *dev)
 
 	for (i = 0; i < 4; i++)
 		mt7601u_wr(dev, MT_BCN_OFFSET(i), regs[i]);
+
+	mt7601u_wr(dev, MT_BCN_BYPASS_MASK, 0xffff);
 }
 
 static int mt7601u_write_mac_initvals(struct mt7601u_dev *dev)
@@ -193,8 +195,14 @@ static int mt7601u_init_wcid_mem(struct mt7601u_dev *dev)
 static int mt7601u_init_key_mem(struct mt7601u_dev *dev)
 {
 	u32 vals[4] = {};
+	int ret;
 
-	return mt7601u_burst_write_regs(dev, MT_SKEY_MODE_BASE_0,
+	ret = mt7601u_burst_write_regs(dev, MT_SKEY_MODE_BASE_0,
+				       vals, ARRAY_SIZE(vals));
+	if (ret)
+		return ret;
+
+	return mt7601u_burst_write_regs(dev, MT_SKEY_MODE_BASE_1,
 					vals, ARRAY_SIZE(vals));
 }
 
@@ -261,6 +269,7 @@ static void mt7601u_mac_stop_hw(struct mt7601u_dev *dev)
 	if (test_bit(MT7601U_STATE_REMOVED, &dev->state))
 		return;
 
+	mt7601u_wr(dev, MT_BCN_BYPASS_MASK, 0xffff);
 	mt76_clear(dev, MT_BEACON_TIME_CFG, MT_BEACON_TIME_CFG_TIMER_EN |
 		   MT_BEACON_TIME_CFG_SYNC_MODE | MT_BEACON_TIME_CFG_TBTT_EN |
 		   MT_BEACON_TIME_CFG_BEACON_TX);
@@ -316,12 +325,13 @@ static void mt7601u_stop_hardware(struct mt7601u_dev *dev)
 
 int mt7601u_init_hardware(struct mt7601u_dev *dev)
 {
-	static const u16 beacon_offsets[16] = {
-		/* 512 byte per beacon */
-		0xc000,	0xc200,	0xc400,	0xc600,
-		0xc800,	0xca00,	0xcc00,	0xce00,
-		0xd000,	0xd200,	0xd400,	0xd600,
-		0xd800,	0xda00,	0xdc00,	0xde00
+	static const u16 beacon_offsets[MT7601U_N_BCN_SLOTS] = {
+		/* 1600 bytes per slot across 8 KB beacon SRAM (5 slots) */
+		MT_BEACON_BASE + 0 * MT7601U_BCN_SLOT_SIZE,
+		MT_BEACON_BASE + 1 * MT7601U_BCN_SLOT_SIZE,
+		MT_BEACON_BASE + 2 * MT7601U_BCN_SLOT_SIZE,
+		MT_BEACON_BASE + 3 * MT7601U_BCN_SLOT_SIZE,
+		MT_BEACON_BASE + 4 * MT7601U_BCN_SLOT_SIZE,
 	};
 	int ret;
 
@@ -571,6 +581,44 @@ mt76_init_sband_2g(struct mt7601u_dev *dev)
 			       mt76_rates, ARRAY_SIZE(mt76_rates));
 }
 
+static const struct ieee80211_iface_limit mt7601u_if_limits[] = {
+	{
+		.max = 2,
+		.types = BIT(NL80211_IFTYPE_STATION) |
+			 BIT(NL80211_IFTYPE_AP),
+	},
+};
+
+static const struct ieee80211_iface_combination mt7601u_if_comb[] = {
+	{
+		.limits = mt7601u_if_limits,
+		.n_limits = ARRAY_SIZE(mt7601u_if_limits),
+		.max_interfaces = 2,
+		.num_different_channels = 1,
+		.beacon_int_infra_match = true,
+	},
+};
+
+static void mt7601u_config_mac_addr_list(struct mt7601u_dev *dev)
+{
+	struct wiphy *wiphy = dev->hw->wiphy;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dev->macaddr_list); i++) {
+		u8 *addr = dev->macaddr_list[i].addr;
+
+		memcpy(addr, dev->macaddr, ETH_ALEN);
+		if (!i)
+			continue;
+
+		addr[0] |= BIT(1);
+		addr[0] ^= ((i - 1) << 2);
+	}
+
+	wiphy->addresses = dev->macaddr_list;
+	wiphy->n_addresses = ARRAY_SIZE(dev->macaddr_list);
+}
+
 int mt7601u_register_device(struct mt7601u_dev *dev)
 {
 	struct ieee80211_hw *hw = dev->hw;
@@ -599,6 +647,7 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 	ieee80211_hw_set(hw, AMPDU_AGGREGATION);
 	ieee80211_hw_set(hw, SUPPORTS_RC_TABLE);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
+	ieee80211_hw_set(hw, HOST_BROADCAST_PS_BUFFERING);
 	hw->max_rates = 1;
 	hw->max_report_rates = 7;
 	hw->max_rate_tries = 1;
@@ -607,14 +656,13 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 	hw->vif_data_size = sizeof(struct mt76_vif);
 
 	SET_IEEE80211_PERM_ADDR(hw, dev->macaddr);
+	mt7601u_config_mac_addr_list(dev);
 
 	wiphy->features |= NL80211_FEATURE_ACTIVE_MONITOR;
-	/* Do not set IEEE80211_HW_HOST_BROADCAST_PS_BUFFERING: USB has no
-	 * hardware TBTT/beacondone interrupt to release buffered bc/mc frames
-	 * deterministically after a DTIM beacon.
-	 */
 	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				 BIT(NL80211_IFTYPE_AP);
+	wiphy->iface_combinations = mt7601u_if_comb;
+	wiphy->n_iface_combinations = ARRAY_SIZE(mt7601u_if_comb);
 	wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
 
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
@@ -625,7 +673,9 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 
 	INIT_DELAYED_WORK(&dev->mac_work, mt7601u_mac_work);
 	INIT_DELAYED_WORK(&dev->stat_work, mt7601u_tx_stat);
-	INIT_WORK(&dev->ap_beacon_work, mt7601u_ap_beacon_work);
+	hrtimer_setup(&dev->pre_tbtt_timer, mt7601u_pre_tbtt_interrupt,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	INIT_WORK(&dev->pre_tbtt_work, mt7601u_pre_tbtt_work);
 
 	ret = ieee80211_register_hw(hw);
 	if (ret)
