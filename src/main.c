@@ -76,12 +76,17 @@ static int mt7601u_add_interface(struct ieee80211_hw *hw,
 
 	if (vif->type == NL80211_IFTYPE_AP) {
 		WRITE_ONCE(dev->ap_mode, true);
+		cancel_delayed_work_sync(&dev->cal_work);
 		spin_lock_bh(&dev->con_mon_lock);
 		eth_zero_addr(dev->ap_bssid);
 		ewma_rssi_init(&dev->avg_rssi);
 		spin_unlock_bh(&dev->con_mon_lock);
 		mt7601u_agc_reset_ap(dev);
 		mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, vif->addr);
+		if (!test_bit(MT7601U_STATE_REMOVED, &dev->state) &&
+		    !test_bit(MT7601U_STATE_SCANNING, &dev->state))
+			ieee80211_queue_delayed_work(dev->hw, &dev->cal_work,
+						     MT_CALIBRATE_INTERVAL);
 	}
 
 	return 0;
@@ -367,6 +372,8 @@ mt7601u_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	struct mt76_vif *mvif = (struct mt76_vif *) vif->drv_priv;
 	struct mt76_sta *msta = sta ? (struct mt76_sta *) sta->drv_priv : NULL;
 	struct mt76_wcid *wcid = msta ? &msta->wcid : &mvif->group_wcid;
+	u8 prev_key_idx = wcid->hw_key_idx;
+	bool clear_wcid = false;
 	int idx = key->keyidx;
 	int ret;
 
@@ -383,25 +390,36 @@ mt7601u_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	if (cmd == SET_KEY) {
 		key->hw_key_idx = wcid->idx;
-		wcid->hw_key_idx = idx;
+		WRITE_ONCE(wcid->hw_key_idx, idx);
 	} else {
-		if (idx == wcid->hw_key_idx)
-			wcid->hw_key_idx = -1;
-
+		clear_wcid = (idx == wcid->hw_key_idx);
 		key = NULL;
 	}
 
 	if (!msta) {
-		if (key || wcid->hw_key_idx == idx) {
+		if (key || clear_wcid) {
 			ret = mt76_mac_wcid_set_key(dev, wcid->idx, key);
-			if (ret)
+			if (ret) {
+				if (cmd == SET_KEY)
+					WRITE_ONCE(wcid->hw_key_idx,
+						   prev_key_idx);
 				return ret;
+			}
 		}
 
-		return mt76_mac_shared_key_setup(dev, mvif->idx, idx, key);
+		ret = mt76_mac_shared_key_setup(dev, mvif->idx, idx, key);
+		if (clear_wcid)
+			WRITE_ONCE(wcid->hw_key_idx, 0xff);
+		return ret;
 	}
 
-	return mt76_mac_wcid_set_key(dev, msta->wcid.idx, key);
+	ret = mt76_mac_wcid_set_key(dev, msta->wcid.idx, key);
+	if (ret && cmd == SET_KEY)
+		WRITE_ONCE(wcid->hw_key_idx, prev_key_idx);
+	else if (clear_wcid)
+		WRITE_ONCE(wcid->hw_key_idx, 0xff);
+
+	return ret;
 }
 
 static int mt7601u_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,

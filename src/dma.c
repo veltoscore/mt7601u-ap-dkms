@@ -364,14 +364,14 @@ static enum mt76_qsel ep2dmaq(u8 ep)
 }
 
 int mt7601u_dma_enqueue_tx(struct mt7601u_dev *dev, struct sk_buff *skb,
-			   struct mt76_wcid *wcid, int hw_q)
+			   int hw_q, bool use_wiv)
 {
 	u8 ep = q2ep(hw_q);
 	u32 dma_flags;
 	int ret;
 
 	dma_flags = MT_TXD_PKT_INFO_80211;
-	if (wcid->hw_key_idx == 0xff)
+	if (use_wiv)
 		dma_flags |= MT_TXD_PKT_INFO_WIV;
 
 	ret = mt7601u_dma_skb_wrap_pkt(skb, ep2dmaq(ep), dma_flags);

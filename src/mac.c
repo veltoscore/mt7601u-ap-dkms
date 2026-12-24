@@ -368,15 +368,21 @@ int mt7601u_mac_write_beacon(struct mt7601u_dev *dev,
 
 	ret = mt7601u_burst_write_raw(dev, bcn_addr, dev->last_beacon,
 				      total_len);
-
-	if ((orig_reg & MT_BEACON_TIME_CFG_BEACON_TX) &&
-	    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
-		mt7601u_wr(dev, MT_BEACON_TIME_CFG, orig_reg);
-
+	if (ret && !test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		ret = mt7601u_burst_write_raw(dev, bcn_addr, dev->last_beacon,
+					      total_len);
 	if (ret)
 		return ret;
 
 	dev->last_beacon_len = total_len;
+
+	if (((orig_reg & MT_BEACON_TIME_CFG_BEACON_TX) ||
+	     (dev->ap_beacon_enabled &&
+	      (orig_reg & MT_BEACON_TIME_CFG_TIMER_EN))) &&
+	    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		mt7601u_wr(dev, MT_BEACON_TIME_CFG,
+			   orig_reg | MT_BEACON_TIME_CFG_BEACON_TX);
+
 	return 0;
 }
 
