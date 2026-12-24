@@ -151,6 +151,7 @@ DECLARE_EWMA(rssi, 10, 4);
  *			operations (power management, channel switch).
  * @ap_beacon_work:	work item for event-driven AP TIM beacon updates.
  * @ap_vif:		active AP interface, protected by @mutex.
+ * @ap_mode:		whether an AP interface is currently active.
  * @ap_beacon_enabled:	whether hardware AP beaconing is currently active.
  * @last_beacon:	cached TXWI and beacon payload for duplicate
  *			suppression.
@@ -176,6 +177,7 @@ struct mt7601u_dev {
 	struct work_struct ap_beacon_work;
 
 	struct ieee80211_vif *ap_vif;
+	bool ap_mode;
 	bool ap_beacon_enabled;
 	u8 last_beacon[MT7601U_BCN_SLOT_SIZE] __aligned(4);
 	u16 last_beacon_len;
@@ -361,6 +363,7 @@ void mt7601u_set_tx_dac(struct mt7601u_dev *dev, u8 path);
 int mt7601u_bbp_set_bw(struct mt7601u_dev *dev, int bw);
 void mt7601u_agc_save(struct mt7601u_dev *dev);
 void mt7601u_agc_restore(struct mt7601u_dev *dev);
+void mt7601u_agc_reset_ap(struct mt7601u_dev *dev);
 int mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 			    struct cfg80211_chan_def *chandef);
 void mt7601u_phy_recalibrate_after_assoc(struct mt7601u_dev *dev);

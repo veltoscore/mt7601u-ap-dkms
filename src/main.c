@@ -34,6 +34,7 @@ static void mt7601u_stop(struct ieee80211_hw *hw, bool suspend)
 
 	mutex_lock(&dev->mutex);
 	WRITE_ONCE(dev->ap_beacon_enabled, false);
+	WRITE_ONCE(dev->ap_mode, false);
 	dev->ap_vif = NULL;
 	dev->last_beacon_len = 0;
 	mutex_unlock(&dev->mutex);
@@ -74,9 +75,12 @@ static int mt7601u_add_interface(struct ieee80211_hw *hw,
 	mvif->group_wcid.hw_key_idx = -1;
 
 	if (vif->type == NL80211_IFTYPE_AP) {
+		WRITE_ONCE(dev->ap_mode, true);
 		spin_lock_bh(&dev->con_mon_lock);
 		eth_zero_addr(dev->ap_bssid);
+		ewma_rssi_init(&dev->avg_rssi);
 		spin_unlock_bh(&dev->con_mon_lock);
+		mt7601u_agc_reset_ap(dev);
 		mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, vif->addr);
 	}
 
@@ -94,6 +98,7 @@ static void mt7601u_remove_interface(struct ieee80211_hw *hw,
 		static const u8 zero_bssid[ETH_ALEN] = {};
 
 		mutex_lock(&dev->mutex);
+		WRITE_ONCE(dev->ap_mode, false);
 		mt7601u_mac_set_beacon_enable(dev, vif, false);
 		if (!test_bit(MT7601U_STATE_REMOVED, &dev->state))
 			mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, zero_bssid);
