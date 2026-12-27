@@ -1,31 +1,39 @@
 # mt7601u-ap-dkms
 
-Modern out-of-tree Linux `mac80211` / `nl80211` **Access Point (AP)** mode support for **MediaTek / Ralink MT7601U** USB Wi-Fi adapters (`148f:7601` and compatible OEM IDs), packaged for **DKMS** based on Linux `v7.2` / `v7.3`.
+Modern out-of-tree Linux `mac80211` / `nl80211` **Access Point (AP)**, **concurrent AP + STA**, and **hardware DTIM broadcast/multicast PS buffering** support for **MediaTek / Ralink MT7601U** USB Wi-Fi adapters (`148f:7601` and compatible OEM IDs), packaged for **DKMS** based on Linux `v7.2` / `v7.3`.
 
 ## Upstream Status
-Mainline `mt7601u` intentionally omits AP mode: the upstream AP patch series was [`Nacked-by`](https://lore.kernel.org/r/20261223084939.7beeee79@kernel.org) the `mt7601u` maintainer because MT7601U USB hardware has no TBTT/beacondone interrupt for standards-compliant DTIM broadcast/multicast power-save buffering. This repository is maintained strictly as an **out-of-tree DKMS** package for home/lab AP use. See [`UPSTREAM.md`](UPSTREAM.md) for details.
+Mainline `mt7601u` intentionally omits AP mode: the upstream AP patch series was [`Nacked-by`](https://lore.kernel.org/r/20261223084939.7beeee79@kernel.org) the `mt7601u` maintainer because MT7601U USB hardware has no hardware TBTT interrupt. This repository is maintained strictly as an **out-of-tree DKMS** package for home/lab AP and repeater use. See [`UPSTREAM.md`](UPSTREAM.md) for details.
 
 ## Why this exists
 The mainline Linux `mt7601u` driver only exposes `STATION` (`managed`) and `monitor` modes, while legacy vendor forks (`RT2870AP`) do not use `mac80211`/`hostapd` and fail to compile on modern `6.x` / `7.x` kernels.
 
-This repository patches the modern upstream `mt7601u` driver so standard `hostapd` + `dnsmasq` / `NetworkManager` work out of the box.
+This repository patches the modern upstream `mt7601u` driver so standard `hostapd` + `dnsmasq` / `NetworkManager` work out of the box — including **concurrent AP + STA** (Wi-Fi repeater on one dongle) and **`mt76x02u`-style hardware-synced DTIM PS buffering**.
 
 ## What was changed vs mainline `mt7601u`
 1. **TSF & STA fixes (`mac.c`, `main.c`)**:
    - Fix the missing `mt7601u_wr(dev, MT_BEACON_TIME_CFG, val)` write in `mt7601u_mac_config_tsf()`, select STA sync mode (`SYNC_MODE = 1`), clamp `beacon_int` to 4095 TU, guard `BSS_CHANGED_BEACON_INT` on a valid BSSID/interval, and ignore failed `~0U` USB reads.
-   - Fix `mt7601u_set_key()` on `DISABLE_KEY` for group keys (`!msta`) so the hardware WCID key slot is actually cleared before resetting `wcid->hw_key_idx`.
-2. **Single-VIF AP mode (`init.c`, `mac.c`, `main.c`, `mcu.c`, `mt7601u.h`, `phy.c`, `tx.c`, `dma.c`)**:
-   - Expose `BIT(NL80211_IFTYPE_AP)` in `wiphy->interface_modes`, program `MT_MAC_BSSID_DW0/DW1`, skip STA-only `mt7601u_agc_tune()` in AP mode, and synchronize `cal_work` before resetting BBP R66 to the sensitive AP baseline.
-   - Select free-running AP TSF mode (`MT_BEACON_TIME_CFG_SYNC_MODE = 3`), upload 4-byte-aligned beacon templates (`ieee80211_beacon_get_template()`) into hardware `MT_BEACON_BASE` (`0xc000`) via endian-safe `mt7601u_burst_write_raw()`, retry once on transient failure without re-enabling TX on torn writes, and zero TXWI in SRAM on disable.
-   - Implement event-driven `.set_tim` via a one-shot `ap_beacon_work` item with duplicate-write suppression and race-free teardown in `stop()`, `remove_interface()`, and `bss_info_changed()`.
-   - Set `MT_TXWI_FLAGS_TS` on outgoing Probe Response / Beacon frames, zero-allocate `dev->mon_wcid`, route software-encrypted protected group (`AP_VLAN`) and keyed-WCID frames through `dev->mon_wcid` without regressing unicast A-MPDU on keyless software-encrypted links, and pass a single sampled `WIV` flag into `mt7601u_dma_enqueue_tx()`.
-   - Guard `mt7601u_rx_is_our_beacon()` against zeroed `ap_bssid` in AP mode.
+   - Fix `mt7601u_set_key()` on `DISABLE_KEY` for group keys (`!msta`) so the hardware WCID key slot is cleared before resetting `wcid->hw_key_idx`.
+2. **Concurrent AP + STA / Multi-SSID (`init.c`, `mac.c`, `main.c`, `mt7601u.h`, `phy.c`, `tx.c`, `dma.c`)**:
+   - Expose `BIT(NL80211_IFTYPE_AP)` and `wiphy->iface_combinations` allowing up to 2 interfaces (`managed` / `AP`) on 1 channel (`AP + STA`, `AP + AP`, or `STA + STA`) with 8 derived local MAC addresses (`wiphy->addresses`).
+   - Enable `MBSS_MODE = 3` (8 AP BSS `0..7` + 8 STA BSS `8..15`), `MT_MAC_BSSID_DW1_MBSS_LOCAL_BIT`, `MBEACON_N = 7`, `MT_MAC_APC_BSSID` for STA interfaces, 16-BSS shared key initialization (`MT_SKEY_MODE_BASE_0/1`), and WCID reservation for all 16 group WCIDs.
+   - Skip STA-only `mt7601u_agc_tune()` in AP mode and synchronize `cal_work` before resetting BBP R66 to the sensitive AP baseline.
+   - Set `MT_TXWI_FLAGS_TS` on outgoing Probe Response / Beacon frames, zero-allocate `dev->mon_wcid`, and keep unicast keyless SW-encrypted peers on their station WCID without TOCTOU races.
+3. **Hardware-synced DTIM PS buffering (`init.c`, `mac.c`, `mcu.c`, `regs.h`, `debugfs.c`)**:
+   - Enable `IEEE80211_HW_HOST_BROADCAST_PS_BUFFERING` using 5 × 1600-byte slots in the 8 KB beacon SRAM (`MT_BEACON_BASE` `0xc000..0xd900`) and `MT_BCN_BYPASS_MASK` (`0x108c`) slot gating.
+   - Synchronize an `hrtimer` (`pre_tbtt_timer`, 12 ms lead window + 64-TBTT drift correction) to hardware `MT_TBTT_TIMER_CFG` (`0x1124`, verified on live MT7601U silicon to count down in **64 us / 1/16 TU** ticks rather than `mt76x02`'s 32 us ticks).
+   - Upload fresh `ieee80211_beacon_get()` frames (with live `dtim_count`) and queued `ieee80211_get_buffered_bc()` frames via endian-safe `mt7601u_burst_write_raw()`, falling back to software GTK encryption (`-EOPNOTSUPP` for non-pairwise keys) so buffered bc/mc frames enter SRAM already encrypted.
+   - Mask `MT_BCN_BYPASS_MASK = 0xffff` during scans and channel switches so AP beacons never leak off-channel.
+   - Expose zero-spam diagnostics at `/sys/kernel/debug/ieee80211/phy*/mt7601u/ap_stat`.
 
-## Tested Hardware & Environment
+## Tested Hardware & Soak Verification
 - **Adapter:** `148f:7601` Ralink/MediaTek `MT7601U` (`ASIC 76010001`, `MAC 76010500`, `firmware mt7601u.bin`)
-- **Kernel:** Linux `7.2` / `7.3` (`x86_64`)
-- **Security:** WPA2-PSK (`AES-CCMP`, `hostapd` via `nl80211`)
-- **Clients tested simultaneously:** Android + iOS, sustained dual-client traffic
+- **Kernel:** Linux `7.2` / `7.3` (`x86_64`), compiled cleanly with `W=1`
+- **48-hour live soak telemetry (`ap_stat`):**
+  - `310,549 / 310,582` beacons written (`99.989%`), normal `pre_tbtt_work` duration `< 1 ms`
+  - `11,045` buffered DTIM broadcast/multicast frames delivered with `0` errors
+  - `0` `MT_TBTT_TIMER_CFG` read errors
+- **Concurrent AP + STA verified:** `wlp0s20f0u5` (STA, 65 Mbps MCS 6, >10,000 packets) + `ap0` (WPA2-CCMP + DHCP + 0% loss ICMP ping) simultaneously on the same channel.
 
 ## Installation (DKMS)
 
@@ -35,13 +43,13 @@ Prerequisites: kernel headers matching your running kernel (`linux-headers`), `d
 git clone https://github.com/veltoscore/mt7601u-ap-dkms.git
 cd mt7601u-ap-dkms
 
-sudo mkdir -p /usr/src/mt7601u-ap-0.2.0
-sudo cp -a src/* /usr/src/mt7601u-ap-0.2.0/
-sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.2.0"/' /usr/src/mt7601u-ap-0.2.0/dkms.conf
+sudo mkdir -p /usr/src/mt7601u-ap-0.3.0
+sudo cp -a src/* /usr/src/mt7601u-ap-0.3.0/
+sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.3.0"/' /usr/src/mt7601u-ap-0.3.0/dkms.conf
 
-sudo dkms add -m mt7601u-ap -v 0.2.0
-sudo dkms build -m mt7601u-ap -v 0.2.0
-sudo dkms install -m mt7601u-ap -v 0.2.0 --force
+sudo dkms add -m mt7601u-ap -v 0.3.0
+sudo dkms build -m mt7601u-ap -v 0.3.0
+sudo dkms install -m mt7601u-ap -v 0.3.0 --force
 sudo depmod -a
 
 sudo ip link set <wlan_iface> down 2>/dev/null || true
@@ -49,14 +57,17 @@ sudo rmmod mt7601u 2>/dev/null || true
 sudo modprobe mt7601u
 ```
 
-Verify AP capability:
+Verify AP & AP+STA capability:
 ```bash
-iw list | grep -A 6 "Supported interface modes"
+iw list | grep -A 6 "valid interface combinations"
 # Should include:
-#   * managed
-#   * AP
-#   * AP/VLAN
-#   * monitor
+#   * #{ managed, AP } <= 2,
+#     total <= 2, #channels <= 1, STA/AP BI must match
+```
+
+Check live AP/DTIM telemetry:
+```bash
+sudo sh -c 'cat /sys/kernel/debug/ieee80211/phy*/mt7601u/ap_stat'
 ```
 
 ### Arch Linux (PKGBUILD)
@@ -82,21 +93,34 @@ wpa_passphrase=MyStrongPassword
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 ```
-*(Tip: set your AP interface unmanaged in NetworkManager before starting `hostapd`, otherwise background scans will interfere with AP mode.)*
+*(Tip: set your AP interface unmanaged in NetworkManager before starting `hostapd`, otherwise background scans or MAC randomization will interfere with AP mode.)*
+
+### Concurrent AP + STA Quick Notes
+1. Connect the primary STA interface (`wlp0s20f0u5`) to a 2.4 GHz network and check its channel (`iw dev wlp0s20f0u5 info | grep channel`).
+2. Create a virtual AP interface, mark it unmanaged in NetworkManager immediately, and give it the derived local MAC (bit 1 of byte 0 set, e.g. `6c:...` -> `6e:...`):
+   ```bash
+   sudo iw dev wlp0s20f0u5 interface add ap0 type __ap
+   nmcli dev set ap0 managed no
+   sudo ip link set ap0 down
+   sudo ip link set ap0 address 6e:xx:xx:xx:xx:xx
+   ```
+3. Start `hostapd` on `ap0` using the **exact same `channel=`** (and matching `beacon_int`) as the STA connection.
+
+### Resuming AP After System Suspend
+Linux `cfg80211` stops all AP interfaces in `wiphy_suspend()` before deep sleep (`cfg80211_leave_all()` -> `cfg80211_stop_ap()`). To automatically bring `hostapd` back up after resume, install a `systemd-sleep` hook (e.g. `/usr/lib/systemd/system-sleep/mt7601u-ap-resume`) that runs `systemctl restart <your-hostapd-service>` on `post` if the service is active.
 
 ## Uninstall / Revert to Stock Driver
 ```bash
-sudo dkms remove mt7601u-ap/0.2.0 --all
-sudo rm -rf /usr/src/mt7601u-ap-0.2.0
+sudo dkms remove mt7601u-ap/0.3.0 --all
+sudo rm -rf /usr/src/mt7601u-ap-0.3.0
 sudo depmod -a
 sudo rmmod mt7601u && sudo modprobe mt7601u
 ```
 
 ## Known Limitations
-- **No hardware DTIM broadcast/multicast PS buffering:** MT7601U over USB has no hardware TBTT/beacondone interrupt (`IEEE80211_HW_HOST_BROADCAST_PS_BUFFERING` is intentionally unset) and SRAM beaconing does not decrement `dtim_count` per TBTT. Unicast PS buffering works via `.set_tim`, while broadcast/multicast frames are transmitted immediately over EDCA (fine for typical home/lab hotspots; deeply sleeping clients may miss broadcast/multicast frames like ARP/MDNS).
 - **2.4 GHz 1x1 (802.11n) only:** hardware limitation of MT7601U (~25–35 Mbps real-world throughput).
-- **No concurrent AP + STA:** `interface combinations are not supported`; use the dongle either as an AP or as a managed client, not both simultaneously.
-- Under heavy multi-client saturation, occasional `Error: send MCU cmd failed:-110` messages may appear in `dmesg` during background calibration; the driver recovers automatically without dropping clients.
+- **Single-channel AP + STA:** concurrent AP and STA (or 2 APs) must share the same 2.4 GHz channel and beacon interval.
+- **USB pre-TBTT jitter:** because MT7601U USB has no hardware TBTT IRQ, DTIM scheduling relies on an `hrtimer` synced to `MT_TBTT_TIMER_CFG` (12 ms lead window). Under heavy USB saturation or background calibration, occasional `Error: send MCU cmd failed:-110` warnings may appear in `dmesg`; the driver recovers automatically without dropping clients.
 
 ## License
 `GPL-2.0-only` — derived from Linux kernel `drivers/net/wireless/mediatek/mt7601u`. See [`LICENSE`](LICENSE).
