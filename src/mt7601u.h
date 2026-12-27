@@ -34,7 +34,7 @@
 #define MT_RX_URB_SIZE			(PAGE_SIZE << MT_RX_ORDER)
 #define MT7601U_N_BCN_SLOTS		5
 #define MT7601U_BCN_SLOT_SIZE		((8192 / MT7601U_N_BCN_SLOTS) & ~63)
-#define MT7601U_PRE_TBTT_USEC		8000
+#define MT7601U_PRE_TBTT_USEC		12000
 
 struct mt7601u_dma_buf {
 	struct urb *urb;
