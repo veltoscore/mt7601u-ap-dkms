@@ -455,6 +455,8 @@ struct mt7601u_dev *mt7601u_alloc_device(struct device *pdev)
 	mutex_init(&dev->reg_atomic_mutex);
 	mutex_init(&dev->hw_atomic_mutex);
 	mutex_init(&dev->mutex);
+	mutex_init(&dev->survey_mutex);
+	dev->survey_chan_idx = -1;
 	spin_lock_init(&dev->tx_lock);
 	spin_lock_init(&dev->rx_lock);
 	spin_lock_init(&dev->lock);

@@ -149,6 +149,13 @@ struct mt7601u_ap_stats {
 	atomic_t mcu_cmd_err;
 };
 
+#define MT7601U_NUM_CHANNELS		14
+
+struct mt7601u_channel_state {
+	u64 time_us;
+	u64 busy_us;
+};
+
 /**
  * struct mt7601u_dev - adapter structure
  * @lock:		protects @wcid->tx_rate.
@@ -158,6 +165,12 @@ struct mt7601u_ap_stats {
  * @rx_lock:		protects @rx_q.
  * @con_mon_lock:	protects @ap_bssid, @bcn_*, @avg_rssi.
  * @mutex:		ensures exclusive access from mac80211 callbacks.
+ * @survey_mutex:	protects @survey, @survey_chan_idx, @survey_active,
+ *			@survey_offchannel, and channel time counter reads.
+ * @survey:		per-channel accumulated active and busy times.
+ * @survey_chan_idx:	index of currently tracked channel in @survey, or -1.
+ * @survey_active:	whether hardware channel time counters are active.
+ * @survey_offchannel:	whether the current channel is an off-channel dwell.
  * @vendor_req_mutex:	protects @vend_buf, ensures atomicity of read/write
  *			accesses
  * @reg_atomic_mutex:	ensures atomicity of indirect register accesses
@@ -189,6 +202,12 @@ struct mt7601u_dev {
 
 	struct cfg80211_chan_def chandef;
 	struct ieee80211_supported_band *sband_2g;
+
+	struct mutex survey_mutex; /* Protects channel survey state */
+	struct mt7601u_channel_state survey[MT7601U_NUM_CHANNELS];
+	int survey_chan_idx;
+	bool survey_active;
+	bool survey_offchannel;
 
 	struct mt7601u_mcu mcu;
 
@@ -400,6 +419,13 @@ void mt7601u_phy_con_cal_onoff(struct mt7601u_dev *dev,
 
 /* MAC */
 void mt7601u_mac_work(struct work_struct *work);
+void mt7601u_mac_survey_start(struct mt7601u_dev *dev);
+void mt7601u_mac_survey_stop(struct mt7601u_dev *dev);
+void mt7601u_mac_survey_pause(struct mt7601u_dev *dev);
+void mt7601u_mac_survey_resume(struct mt7601u_dev *dev,
+			       struct ieee80211_channel *chan,
+			       bool offchannel);
+void mt7601u_mac_update_survey_locked(struct mt7601u_dev *dev);
 void mt7601u_mac_set_protection(struct mt7601u_dev *dev, bool legacy_prot,
 				int ht_mode);
 void mt7601u_mac_set_short_preamble(struct mt7601u_dev *dev, bool short_preamb);

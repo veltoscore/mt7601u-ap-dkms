@@ -715,6 +715,108 @@ void mt7601u_mac_set_beacon_enable(struct mt7601u_dev *dev,
 	queue_work(system_highpri_wq, &dev->pre_tbtt_work);
 }
 
+static void mt7601u_mac_survey_enable_hw(struct mt7601u_dev *dev)
+{
+	mt7601u_wr(dev, MT_CH_TIME_CFG,
+		   MT_CH_TIME_CFG_TIMER_EN |
+		   MT_CH_TIME_CFG_TX_AS_BUSY |
+		   MT_CH_TIME_CFG_RX_AS_BUSY |
+		   MT_CH_TIME_CFG_NAV_AS_BUSY |
+		   MT_CH_TIME_CFG_EIFS_AS_BUSY |
+		   FIELD_PREP(MT_CH_TIME_CFG_CH_TIMER_CLR, 1));
+	mt7601u_rr(dev, MT_CH_IDLE);
+	mt7601u_rr(dev, MT_CH_BUSY);
+}
+
+void mt7601u_mac_update_survey_locked(struct mt7601u_dev *dev)
+{
+	struct mt7601u_channel_state *state;
+	u32 idle, busy;
+
+	if (!dev->survey_active ||
+	    dev->survey_chan_idx < 0 ||
+	    dev->survey_chan_idx >= ARRAY_SIZE(dev->survey) ||
+	    test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		return;
+
+	idle = mt7601u_rr(dev, MT_CH_IDLE);
+	if (idle == ~0U)
+		return;
+
+	busy = mt7601u_rr(dev, MT_CH_BUSY);
+	if (busy == ~0U)
+		return;
+
+	state = &dev->survey[dev->survey_chan_idx];
+	state->time_us += (u64)idle + busy;
+	state->busy_us += busy;
+}
+
+void mt7601u_mac_survey_start(struct mt7601u_dev *dev)
+{
+	int idx = -1;
+
+	if (dev->chandef.chan) {
+		idx = dev->chandef.chan->hw_value - 1;
+		if (idx < 0 || idx >= ARRAY_SIZE(dev->survey))
+			idx = -1;
+	}
+
+	mutex_lock(&dev->survey_mutex);
+	memset(dev->survey, 0, sizeof(dev->survey));
+	if (!test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		mt7601u_mac_survey_enable_hw(dev);
+	dev->survey_chan_idx = idx;
+	dev->survey_offchannel = !!(dev->hw->conf.flags &
+				    IEEE80211_CONF_OFFCHANNEL);
+	dev->survey_active = true;
+	mutex_unlock(&dev->survey_mutex);
+}
+
+void mt7601u_mac_survey_stop(struct mt7601u_dev *dev)
+{
+	mutex_lock(&dev->survey_mutex);
+	mt7601u_mac_update_survey_locked(dev);
+	if (!test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		mt76_clear(dev, MT_CH_TIME_CFG, MT_CH_TIME_CFG_TIMER_EN);
+	dev->survey_active = false;
+	dev->survey_chan_idx = -1;
+	mutex_unlock(&dev->survey_mutex);
+}
+
+void mt7601u_mac_survey_pause(struct mt7601u_dev *dev)
+{
+	mutex_lock(&dev->survey_mutex);
+	mt7601u_mac_update_survey_locked(dev);
+	dev->survey_chan_idx = -1;
+	mutex_unlock(&dev->survey_mutex);
+}
+
+void mt7601u_mac_survey_resume(struct mt7601u_dev *dev,
+			       struct ieee80211_channel *chan,
+			       bool offchannel)
+{
+	int idx = -1;
+
+	if (chan) {
+		idx = chan->hw_value - 1;
+		if (idx < 0 || idx >= ARRAY_SIZE(dev->survey))
+			idx = -1;
+	}
+
+	mutex_lock(&dev->survey_mutex);
+	if (dev->survey_active && idx >= 0 &&
+	    !test_bit(MT7601U_STATE_REMOVED, &dev->state)) {
+		mt7601u_rr(dev, MT_CH_IDLE);
+		mt7601u_rr(dev, MT_CH_BUSY);
+		if (offchannel)
+			memset(&dev->survey[idx], 0, sizeof(dev->survey[idx]));
+		dev->survey_chan_idx = idx;
+		dev->survey_offchannel = offchannel;
+	}
+	mutex_unlock(&dev->survey_mutex);
+}
+
 static void mt7601u_check_mac_err(struct mt7601u_dev *dev)
 {
 	u32 val = mt7601u_rr(dev, 0x10f4);
@@ -727,6 +829,12 @@ static void mt7601u_check_mac_err(struct mt7601u_dev *dev)
 	mt76_set(dev, MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_RESET_CSR);
 	udelay(10);
 	mt76_clear(dev, MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_RESET_CSR);
+
+	mutex_lock(&dev->survey_mutex);
+	if (dev->survey_active &&
+	    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		mt7601u_mac_survey_enable_hw(dev);
+	mutex_unlock(&dev->survey_mutex);
 }
 
 void mt7601u_mac_work(struct work_struct *work)
@@ -776,6 +884,10 @@ void mt7601u_mac_work(struct work_struct *work)
 		}
 
 	atomic_set(&dev->avg_ampdu_len, n ? DIV_ROUND_CLOSEST(sum, n) : 1);
+
+	mutex_lock(&dev->survey_mutex);
+	mt7601u_mac_update_survey_locked(dev);
+	mutex_unlock(&dev->survey_mutex);
 
 	mt7601u_check_mac_err(dev);
 

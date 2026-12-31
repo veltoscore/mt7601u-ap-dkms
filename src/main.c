@@ -19,6 +19,8 @@ static int mt7601u_start(struct ieee80211_hw *hw)
 	if (ret)
 		goto out;
 
+	mt7601u_mac_survey_start(dev);
+
 	ieee80211_queue_delayed_work(dev->hw, &dev->mac_work,
 				     MT_CALIBRATE_INTERVAL);
 	ieee80211_queue_delayed_work(dev->hw, &dev->cal_work,
@@ -47,6 +49,7 @@ static void mt7601u_stop(struct ieee80211_hw *hw, bool suspend)
 
 	cancel_delayed_work_sync(&dev->cal_work);
 	cancel_delayed_work_sync(&dev->mac_work);
+	mt7601u_mac_survey_stop(dev);
 	mt7601u_mac_stop(dev);
 
 	mutex_unlock(&dev->mutex);
@@ -172,12 +175,19 @@ static int mt7601u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	mutex_lock(&dev->mutex);
 
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
+		bool offchannel = !!(hw->conf.flags &
+				     IEEE80211_CONF_OFFCHANNEL);
+
 		if (dev->beacon_mask &&
 		    !test_bit(MT7601U_STATE_REMOVED, &dev->state))
 			mt7601u_wr(dev, MT_BCN_BYPASS_MASK, 0xffff);
 
 		ieee80211_stop_queues(hw);
+		mt7601u_mac_survey_pause(dev);
 		ret = mt7601u_phy_set_channel(dev, &hw->conf.chandef);
+		if (!ret)
+			mt7601u_mac_survey_resume(dev, hw->conf.chandef.chan,
+						  offchannel);
 		ieee80211_wake_queues(hw);
 
 		dev->pre_tbtt_paused = false;
@@ -565,6 +575,48 @@ out:
 	rcu_read_unlock();
 }
 
+static int mt7601u_get_survey(struct ieee80211_hw *hw, int idx,
+			      struct survey_info *survey)
+{
+	struct mt7601u_dev *dev = hw->priv;
+	struct ieee80211_supported_band *sband = dev->sband_2g;
+	struct ieee80211_channel *chan;
+	struct mt7601u_channel_state *state;
+	int chan_idx;
+
+	if (!sband || idx < 0 || idx >= sband->n_channels)
+		return -ENOENT;
+
+	chan = &sband->channels[idx];
+	chan_idx = chan->hw_value - 1;
+	if (chan_idx < 0 || chan_idx >= ARRAY_SIZE(dev->survey))
+		return -ENOENT;
+
+	mutex_lock(&dev->survey_mutex);
+
+	if (idx == 0)
+		mt7601u_mac_update_survey_locked(dev);
+
+	state = &dev->survey[chan_idx];
+
+	memset(survey, 0, sizeof(*survey));
+	survey->channel = chan;
+
+	if (dev->survey_active && dev->survey_chan_idx == chan_idx &&
+	    !dev->survey_offchannel)
+		survey->filled |= SURVEY_INFO_IN_USE;
+
+	if (state->time_us >= 1000) {
+		survey->filled |= SURVEY_INFO_TIME | SURVEY_INFO_TIME_BUSY;
+		survey->time = div_u64(state->time_us, 1000);
+		survey->time_busy = div_u64(state->busy_us, 1000);
+	}
+
+	mutex_unlock(&dev->survey_mutex);
+
+	return 0;
+}
+
 const struct ieee80211_ops mt7601u_ops = {
 	.add_chanctx = ieee80211_emulate_add_chanctx,
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
@@ -589,4 +641,5 @@ const struct ieee80211_ops mt7601u_ops = {
 	.ampdu_action = mt76_ampdu_action,
 	.sta_rate_tbl_update = mt76_sta_rate_tbl_update,
 	.set_rts_threshold = mt7601u_set_rts_threshold,
+	.get_survey = mt7601u_get_survey,
 };
