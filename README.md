@@ -25,14 +25,18 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
    - Upload fresh `ieee80211_beacon_get()` frames (with live `dtim_count`) and queued `ieee80211_get_buffered_bc()` frames via endian-safe `mt7601u_burst_write_raw()`, falling back to software GTK encryption (`-EOPNOTSUPP` for non-pairwise keys) so buffered bc/mc frames enter SRAM already encrypted.
    - Mask `MT_BCN_BYPASS_MASK = 0xffff` during scans and channel switches so AP beacons never leak off-channel.
    - Expose zero-spam diagnostics at `/sys/kernel/debug/ieee80211/phy*/mt7601u/ap_stat`.
+4. **Hardware channel survey & ACS (`.get_survey` in `regs.h`, `mt7601u.h`, `init.c`, `mac.c`, `main.c`)**:
+   - Enable the MT7601U hardware channel time counters (`MT_CH_TIME_CFG` `0x110c`, clear-on-read `MT_CH_IDLE` `0x1130` and `MT_CH_BUSY` `0x1134`, 1 us resolution) on `mt7601u_start()`, poll periodically in `mt7601u_mac_work()` to prevent 32-bit wraparound, pause/flush/reset across channel switches and off-channel scans, and expose `SURVEY_INFO_TIME`, `SURVEY_INFO_TIME_BUSY`, and `SURVEY_INFO_IN_USE` via `.get_survey`.
+   - Enables `iw dev <iface> survey dump` and `hostapd` Automatic Channel Selection (`channel=acs_survey`).
 
 ## Tested Hardware & Soak Verification
 - **Adapter:** `148f:7601` Ralink/MediaTek `MT7601U` (`ASIC 76010001`, `MAC 76010500`, `firmware mt7601u.bin`)
 - **Kernel:** Linux `7.2` / `7.3` (`x86_64`), compiled cleanly with `W=1`
-- **48-hour live soak telemetry (`ap_stat`):**
-  - `310,549 / 310,582` beacons written (`99.989%`), normal `pre_tbtt_work` duration `< 1 ms`
-  - `11,045` buffered DTIM broadcast/multicast frames delivered with `0` errors
+- **47-hour live soak telemetry (`ap_stat`, 12 ms pre-TBTT window):**
+  - `1,652,511 / 1,652,578` beacons written (`99.996%`), `tbtt_late_rollover` `0.021%`
+  - `40,040` buffered DTIM broadcast/multicast frames delivered with `0` errors
   - `0` `MT_TBTT_TIMER_CFG` read errors
+- **Channel survey verified:** `iw dev wlp0s20f0u5 scan ap-force` populates all 13 2.4 GHz channels with ~61–66 ms dwell `active time` and live `busy time` (37–44% on congested channels 1–2, 0–3% on idle channels 4–9, `[in use]` on operating channel 11).
 - **Concurrent AP + STA verified:** `wlp0s20f0u5` (STA, 65 Mbps MCS 6, >10,000 packets) + `ap0` (WPA2-CCMP + DHCP + 0% loss ICMP ping) simultaneously on the same channel.
 
 ## Installation (DKMS)
@@ -43,13 +47,13 @@ Prerequisites: kernel headers matching your running kernel (`linux-headers`), `d
 git clone https://github.com/veltoscore/mt7601u-ap-dkms.git
 cd mt7601u-ap-dkms
 
-sudo mkdir -p /usr/src/mt7601u-ap-0.3.0
-sudo cp -a src/* /usr/src/mt7601u-ap-0.3.0/
-sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.3.0"/' /usr/src/mt7601u-ap-0.3.0/dkms.conf
+sudo mkdir -p /usr/src/mt7601u-ap-0.4.0
+sudo cp -a src/* /usr/src/mt7601u-ap-0.4.0/
+sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.4.0"/' /usr/src/mt7601u-ap-0.4.0/dkms.conf
 
-sudo dkms add -m mt7601u-ap -v 0.3.0
-sudo dkms build -m mt7601u-ap -v 0.3.0
-sudo dkms install -m mt7601u-ap -v 0.3.0 --force
+sudo dkms add -m mt7601u-ap -v 0.4.0
+sudo dkms build -m mt7601u-ap -v 0.4.0
+sudo dkms install -m mt7601u-ap -v 0.4.0 --force
 sudo depmod -a
 
 sudo ip link set <wlan_iface> down 2>/dev/null || true
@@ -65,9 +69,10 @@ iw list | grep -A 6 "valid interface combinations"
 #     total <= 2, #channels <= 1, STA/AP BI must match
 ```
 
-Check live AP/DTIM telemetry:
+Check live AP/DTIM telemetry and channel survey:
 ```bash
 sudo sh -c 'cat /sys/kernel/debug/ieee80211/phy*/mt7601u/ap_stat'
+iw dev <wlan_iface> survey dump
 ```
 
 ### Arch Linux (PKGBUILD)
@@ -111,8 +116,8 @@ Linux `cfg80211` stops all AP interfaces in `wiphy_suspend()` before deep sleep 
 
 ## Uninstall / Revert to Stock Driver
 ```bash
-sudo dkms remove mt7601u-ap/0.3.0 --all
-sudo rm -rf /usr/src/mt7601u-ap-0.3.0
+sudo dkms remove mt7601u-ap/0.4.0 --all
+sudo rm -rf /usr/src/mt7601u-ap-0.4.0
 sudo depmod -a
 sudo rmmod mt7601u && sudo modprobe mt7601u
 ```

@@ -11,4 +11,4 @@ Mainline `mt7601u` intentionally leaves out `NL80211_IFTYPE_AP` because USB MT76
 **Do not re-submit AP mode patches for `mt7601u` to `linux-wireless`.**
 
 ## Archived Patch Snapshot
-The [`patches/`](patches/) directory is kept strictly as a historical archive of the `v4` single-VIF series formatted against Linux `wireless-next`. Subsequent out-of-tree features and fixes (`v0.3.0`: concurrent AP + STA, `MT_TBTT_TIMER_CFG` 64 us `hrtimer` + `MT_BCN_BYPASS_MASK` DTIM PS buffering, and `debugfs` `ap_stat` telemetry) live directly in [`src/`](src/).
+The [`patches/`](patches/) directory is kept strictly as a historical archive of the `v4` single-VIF series formatted against Linux `wireless-next`. Subsequent out-of-tree features and fixes (`v0.3.0`: concurrent AP + STA, `MT_TBTT_TIMER_CFG` 64 us `hrtimer` + `MT_BCN_BYPASS_MASK` DTIM PS buffering, `debugfs` `ap_stat`; `v0.4.0`: hardware channel survey `.get_survey`) live directly in [`src/`](src/). Note: the standalone `.get_survey` patch is independent of AP mode and is submitted upstream separately to `wireless-next`.
