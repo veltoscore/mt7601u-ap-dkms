@@ -196,6 +196,9 @@ static int mt7601u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 			queue_work(system_highpri_wq, &dev->pre_tbtt_work);
 	}
 
+	if (changed & IEEE80211_CONF_CHANGE_POWER)
+		mt7601u_phy_set_txpower(dev, hw->conf.power_level);
+
 	mutex_unlock(&dev->mutex);
 
 	return ret;
@@ -617,6 +620,17 @@ static int mt7601u_get_survey(struct ieee80211_hw *hw, int idx,
 	return 0;
 }
 
+static int mt7601u_get_txpower(struct ieee80211_hw *hw,
+			       struct ieee80211_vif *vif,
+			       unsigned int link_id, int *dbm)
+{
+	struct mt7601u_dev *dev = hw->priv;
+
+	*dbm = READ_ONCE(dev->txpower_dbm);
+
+	return 0;
+}
+
 const struct ieee80211_ops mt7601u_ops = {
 	.add_chanctx = ieee80211_emulate_add_chanctx,
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
@@ -642,4 +656,5 @@ const struct ieee80211_ops mt7601u_ops = {
 	.sta_rate_tbl_update = mt76_sta_rate_tbl_update,
 	.set_rts_threshold = mt7601u_set_rts_threshold,
 	.get_survey = mt7601u_get_survey,
+	.get_txpower = mt7601u_get_txpower,
 };

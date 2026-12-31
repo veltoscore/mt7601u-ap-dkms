@@ -5,6 +5,8 @@
  * Copyright (C) 2015 Jakub Kicinski <kubakici@wp.pl>
  */
 
+#include <linux/hwmon.h>
+
 #include "mt7601u.h"
 #include "eeprom.h"
 #include "trace.h"
@@ -457,6 +459,7 @@ struct mt7601u_dev *mt7601u_alloc_device(struct device *pdev)
 	mutex_init(&dev->mutex);
 	mutex_init(&dev->survey_mutex);
 	dev->survey_chan_idx = -1;
+	dev->txpower_dbm = 20;
 	spin_lock_init(&dev->tx_lock);
 	spin_lock_init(&dev->rx_lock);
 	spin_lock_init(&dev->lock);
@@ -586,8 +589,11 @@ mt76_init_sband_2g(struct mt7601u_dev *dev)
 static const struct ieee80211_iface_limit mt7601u_if_limits[] = {
 	{
 		.max = 2,
-		.types = BIT(NL80211_IFTYPE_STATION) |
-			 BIT(NL80211_IFTYPE_AP),
+		.types = BIT(NL80211_IFTYPE_STATION),
+	},
+	{
+		.max = 4,
+		.types = BIT(NL80211_IFTYPE_AP),
 	},
 };
 
@@ -595,11 +601,93 @@ static const struct ieee80211_iface_combination mt7601u_if_comb[] = {
 	{
 		.limits = mt7601u_if_limits,
 		.n_limits = ARRAY_SIZE(mt7601u_if_limits),
-		.max_interfaces = 2,
+		.max_interfaces = 4,
 		.num_different_channels = 1,
 		.beacon_int_infra_match = true,
 	},
 };
+
+#if IS_REACHABLE(CONFIG_HWMON)
+static umode_t mt7601u_hwmon_is_visible(const void *drvdata,
+					enum hwmon_sensor_types type,
+					u32 attr, int channel)
+{
+	if (type == hwmon_temp && attr == hwmon_temp_input)
+		return 0444;
+
+	return 0;
+}
+
+static int mt7601u_hwmon_read(struct device *hdev, enum hwmon_sensor_types type,
+			      u32 attr, int channel, long *val)
+{
+	struct mt7601u_dev *dev = dev_get_drvdata(hdev);
+	long temp_mc;
+
+	if (type != hwmon_temp || attr != hwmon_temp_input)
+		return -EOPNOTSUPP;
+
+	/* curr_temp is in 0.1 degC relative to 25 degC calibration temp */
+	temp_mc = 25000L + (long)READ_ONCE(dev->curr_temp) * 100L;
+	*val = clamp_val(temp_mc, -40000L, 125000L);
+
+	return 0;
+}
+
+static const struct hwmon_channel_info * const mt7601u_hwmon_info[] = {
+	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT),
+	NULL
+};
+
+static const struct hwmon_ops mt7601u_hwmon_ops = {
+	.is_visible = mt7601u_hwmon_is_visible,
+	.read = mt7601u_hwmon_read,
+};
+
+static const struct hwmon_chip_info mt7601u_hwmon_chip_info = {
+	.ops = &mt7601u_hwmon_ops,
+	.info = mt7601u_hwmon_info,
+};
+
+static void mt7601u_hwmon_init(struct mt7601u_dev *dev)
+{
+	struct wiphy *wiphy = dev->hw->wiphy;
+	const char *name;
+	struct device *hwmon;
+
+	name = devm_kasprintf(&wiphy->dev, GFP_KERNEL, "mt7601u_%s",
+			      wiphy_name(wiphy));
+	if (!name)
+		return;
+
+	hwmon = hwmon_device_register_with_info(&wiphy->dev, name, dev,
+						&mt7601u_hwmon_chip_info, NULL);
+	if (IS_ERR(hwmon)) {
+		dev_warn(dev->dev, "Failed to register hwmon device: %ld\n",
+			 PTR_ERR(hwmon));
+		return;
+	}
+
+	dev->hwmon = hwmon;
+}
+
+void mt7601u_hwmon_unregister(struct mt7601u_dev *dev)
+{
+	if (!dev->hwmon)
+		return;
+
+	hwmon_device_unregister(dev->hwmon);
+	dev->hwmon = NULL;
+}
+#else
+static void mt7601u_hwmon_init(struct mt7601u_dev *dev)
+{
+}
+
+void mt7601u_hwmon_unregister(struct mt7601u_dev *dev)
+{
+}
+#endif
 
 static void mt7601u_config_mac_addr_list(struct mt7601u_dev *dev)
 {
@@ -660,12 +748,16 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 	SET_IEEE80211_PERM_ADDR(hw, dev->macaddr);
 	mt7601u_config_mac_addr_list(dev);
 
-	wiphy->features |= NL80211_FEATURE_ACTIVE_MONITOR;
+	wiphy->features |= NL80211_FEATURE_ACTIVE_MONITOR |
+			   NL80211_FEATURE_AP_MODE_CHAN_WIDTH_CHANGE;
 	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
 				 BIT(NL80211_IFTYPE_AP);
 	wiphy->iface_combinations = mt7601u_if_comb;
 	wiphy->n_iface_combinations = ARRAY_SIZE(mt7601u_if_comb);
-	wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
+	wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS |
+			WIPHY_FLAG_HAS_CHANNEL_SWITCH;
+	wiphy->available_antennas_tx = 1;
+	wiphy->available_antennas_rx = 1;
 
 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
 
@@ -684,6 +776,7 @@ int mt7601u_register_device(struct mt7601u_dev *dev)
 		return ret;
 
 	mt7601u_init_debugfs(dev);
+	mt7601u_hwmon_init(dev);
 
 	return 0;
 }

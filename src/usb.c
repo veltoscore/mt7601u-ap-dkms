@@ -328,6 +328,7 @@ static void mt7601u_disconnect(struct usb_interface *usb_intf)
 {
 	struct mt7601u_dev *dev = usb_get_intfdata(usb_intf);
 
+	mt7601u_hwmon_unregister(dev);
 	ieee80211_unregister_hw(dev->hw);
 	mt7601u_cleanup(dev);
 

@@ -339,6 +339,50 @@ static void mt7601u_apply_ch14_fixup(struct mt7601u_dev *dev, int hw_chan)
 	}
 }
 
+static u8 mt7601u_phy_txpower_val(struct mt7601u_dev *dev, int chan_idx)
+{
+	int dbm = READ_ONCE(dev->txpower_dbm);
+	u8 ee_pwr;
+
+	if (!dev->ee || chan_idx < 0 || chan_idx >= 14)
+		return MT7601U_DEFAULT_TX_POWER;
+
+	ee_pwr = dev->ee->chan_pwr[chan_idx];
+	if (dbm <= 0 || dbm >= 20)
+		return ee_pwr;
+
+	if (dev->ee->tssi_enabled)
+		return max_t(int, 0, (int)ee_pwr - (20 - dbm) * 2);
+
+	return DIV_ROUND_CLOSEST((int)ee_pwr * dbm, 20);
+}
+
+void mt7601u_phy_set_txpower(struct mt7601u_dev *dev, int dbm)
+{
+	int chan_idx;
+	u8 pwr;
+
+	if (dbm <= 0)
+		dbm = 20;
+	dbm = clamp_t(int, dbm, 1, 20);
+	WRITE_ONCE(dev->txpower_dbm, dbm);
+
+	if (!dev->ee || !dev->chandef.chan ||
+	    test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		return;
+
+	chan_idx = dev->chandef.chan->hw_value - 1;
+	if (dev->chandef.width == NL80211_CHAN_WIDTH_40) {
+		if (dev->chan_ext_below && chan_idx > 1)
+			chan_idx -= 2;
+		else if (!dev->chan_ext_below && chan_idx < 12)
+			chan_idx += 2;
+	}
+
+	pwr = mt7601u_phy_txpower_val(dev, chan_idx);
+	mt7601u_rmw(dev, MT_TX_ALC_CFG_0, 0x3f3f, pwr & 0x3f);
+}
+
 static int __mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 				     struct cfg80211_chan_def *chandef)
 {
@@ -412,7 +456,7 @@ static int __mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 		return ret;
 
 	mt7601u_rmw(dev, MT_TX_ALC_CFG_0, 0x3f3f,
-		    dev->ee->chan_pwr[chan_idx] & 0x3f);
+		    mt7601u_phy_txpower_val(dev, chan_idx) & 0x3f);
 
 	ret = mt7601u_write_reg_pairs(dev, MT_MCU_MEMMAP_BBP,
 				      bbp_settings, ARRAY_SIZE(bbp_settings));
@@ -724,7 +768,7 @@ static int mt7601u_temp_comp(struct mt7601u_dev *dev, bool on)
 	int ret, temp, hi_temp = 400, lo_temp = -200;
 
 	temp = (dev->raw_temp - dev->ee->ref_temp) * MT_EE_TEMPERATURE_SLOPE;
-	dev->curr_temp = temp;
+	WRITE_ONCE(dev->curr_temp, temp);
 
 	/* DPD Calibration */
 	if (temp - dev->dpd_temp > 450 || temp - dev->dpd_temp < -450) {
@@ -770,10 +814,10 @@ static int mt7601u_temp_comp(struct mt7601u_dev *dev, bool on)
 		return mt7601u_bbp_temp(dev, MT_TEMP_MODE_LOW, "low");
 }
 
-/* Note: this is used only with TSSI, we can just use trgt_pwr from eeprom. */
+/* Note: this is used only with TSSI, respect user txpower limit too. */
 static int mt7601u_current_tx_power(struct mt7601u_dev *dev)
 {
-	return dev->ee->chan_pwr[dev->chandef.chan->hw_value - 1];
+	return mt7601u_phy_txpower_val(dev, dev->chandef.chan->hw_value - 1);
 }
 
 static bool mt7601u_use_hvga(struct mt7601u_dev *dev)

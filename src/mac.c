@@ -407,6 +407,25 @@ static int mt7601u_mac_write_bcn_slot(struct mt7601u_dev *dev, int slot,
 				       dev->bcn_buf, total_len);
 }
 
+static void mt7601u_csa_check_iter(void *priv, u8 *mac,
+				   struct ieee80211_vif *vif)
+{
+	struct mt7601u_dev *dev = priv;
+
+	if (!vif->bss_conf.csa_active)
+		return;
+
+	dev->csa_complete |= ieee80211_beacon_cntdwn_is_complete(vif, 0);
+}
+
+static void mt7601u_csa_fin_iter(void *priv, u8 *mac,
+				 struct ieee80211_vif *vif)
+{
+	if (vif->bss_conf.csa_active &&
+	    ieee80211_beacon_cntdwn_is_complete(vif, 0))
+		ieee80211_csa_finish(vif, 0);
+}
+
 static void mt7601u_bcn_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
 {
 	struct mt7601u_beacon_bc_data *data = priv;
@@ -615,6 +634,18 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 		dev_kfree_skb_any(skb);
 	}
 
+	dev->csa_complete = false;
+	ieee80211_iterate_active_interfaces_atomic(dev->hw, flags,
+						   mt7601u_csa_check_iter,
+						   dev);
+	if (dev->csa_complete) {
+		ieee80211_iterate_active_interfaces_atomic(dev->hw, flags,
+							   mt7601u_csa_fin_iter,
+							   dev);
+		dev->csa_complete = false;
+		goto out_mask;
+	}
+
 	if (slot_cnt > 0 && slot_cnt < MT7601U_N_BCN_SLOTS) {
 		mt7601u_enqueue_buffered_bc(dev, &data,
 					    MT7601U_N_BCN_SLOTS - slot_cnt);
@@ -630,6 +661,7 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 		}
 	}
 
+out_mask:
 	if (!test_bit(MT7601U_STATE_REMOVED, &dev->state)) {
 		u32 mask = slot_cnt ? (~GENMASK(slot_cnt - 1, 0) & 0xffff) :
 				      0xffff;
