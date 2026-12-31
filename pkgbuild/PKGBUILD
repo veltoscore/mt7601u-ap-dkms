@@ -1,8 +1,8 @@
 # Maintainer: Veltos-Core <veltoscore@proton.me>
 pkgname=mt7601u-ap-dkms
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
-pkgdesc='MediaTek MT7601U Linux mac80211 driver with AP, AP+STA, DTIM PS buffering, and channel survey (DKMS)'
+pkgdesc='MediaTek MT7601U Linux mac80211 driver with 4-VIF AP/STA, DTIM PS, CSA, survey, txpower, hwmon (DKMS)'
 arch=('any')
 url='https://github.com/veltoscore/mt7601u-ap-dkms'
 license=('GPL-2.0-only')

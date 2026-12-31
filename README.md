@@ -14,8 +14,8 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
 1. **TSF & STA fixes (`mac.c`, `main.c`)**:
    - Fix the missing `mt7601u_wr(dev, MT_BEACON_TIME_CFG, val)` write in `mt7601u_mac_config_tsf()`, select STA sync mode (`SYNC_MODE = 1`), clamp `beacon_int` to 4095 TU, guard `BSS_CHANGED_BEACON_INT` on a valid BSSID/interval, and ignore failed `~0U` USB reads.
    - Fix `mt7601u_set_key()` on `DISABLE_KEY` for group keys (`!msta`) so the hardware WCID key slot is cleared before resetting `wcid->hw_key_idx`.
-2. **Concurrent AP + STA / Multi-SSID (`init.c`, `mac.c`, `main.c`, `mt7601u.h`, `phy.c`, `tx.c`, `dma.c`)**:
-   - Expose `BIT(NL80211_IFTYPE_AP)` and `wiphy->iface_combinations` allowing up to 2 interfaces (`managed` / `AP`) on 1 channel (`AP + STA`, `AP + AP`, or `STA + STA`) with 8 derived local MAC addresses (`wiphy->addresses`).
+2. **Multi-VIF AP / AP + STA / Quad-SSID (`init.c`, `mac.c`, `main.c`, `mt7601u.h`, `phy.c`, `tx.c`, `dma.c`)**:
+   - Expose `BIT(NL80211_IFTYPE_AP)` and `wiphy->iface_combinations` allowing up to **4 interfaces** (`#{ managed } <= 2`, `#{ AP } <= 4`, `total <= 4`, `#channels <= 1`) — supporting `AP + STA`, Dual-SSID `AP + AP`, Triple-mode `AP + AP + STA`, or up to `4 AP` simultaneously with 8 derived local MAC addresses (`wiphy->addresses`).
    - Enable `MBSS_MODE = 3` (8 AP BSS `0..7` + 8 STA BSS `8..15`), `MT_MAC_BSSID_DW1_MBSS_LOCAL_BIT`, `MBEACON_N = 7`, `MT_MAC_APC_BSSID` for STA interfaces, 16-BSS shared key initialization (`MT_SKEY_MODE_BASE_0/1`), and WCID reservation for all 16 group WCIDs.
    - Skip STA-only `mt7601u_agc_tune()` in AP mode and synchronize `cal_work` before resetting BBP R66 to the sensitive AP baseline.
    - Set `MT_TXWI_FLAGS_TS` on outgoing Probe Response / Beacon frames, zero-allocate `dev->mon_wcid`, and keep unicast keyless SW-encrypted peers on their station WCID without TOCTOU races.
@@ -28,6 +28,10 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
 4. **Hardware channel survey & ACS (`.get_survey` in `regs.h`, `mt7601u.h`, `init.c`, `mac.c`, `main.c`)**:
    - Enable the MT7601U hardware channel time counters (`MT_CH_TIME_CFG` `0x110c`, clear-on-read `MT_CH_IDLE` `0x1130` and `MT_CH_BUSY` `0x1134`, 1 us resolution) on `mt7601u_start()`, poll periodically in `mt7601u_mac_work()` to prevent 32-bit wraparound, pause/flush/reset across channel switches and off-channel scans, and expose `SURVEY_INFO_TIME`, `SURVEY_INFO_TIME_BUSY`, and `SURVEY_INFO_IN_USE` via `.get_survey`.
    - Enables `iw dev <iface> survey dump` and `hostapd` Automatic Channel Selection (`channel=acs_survey`).
+5. **AP CSA, TX power control, and `hwmon` temperature sensor (`init.c`, `mac.c`, `phy.c`, `main.c`, `usb.c`)**:
+   - Advertise `WIPHY_FLAG_HAS_CHANNEL_SWITCH` and `NL80211_FEATURE_AP_MODE_CHAN_WIDTH_CHANGE`, and complete Channel Switch Announcement countdowns inside `mt7601u_pre_tbtt_work()` (`ieee80211_beacon_cntdwn_is_complete()` -> `ieee80211_csa_finish()`) for seamless channel switches without disconnecting clients.
+   - Implement `IEEE80211_CONF_CHANGE_POWER` and `.get_txpower`, scaling `MT_TX_ALC_CFG_0` safely within factory EEPROM `chan_pwr[]` limits (never overdriving the PA).
+   - Register a `hwmon` thermal sensor (`mt7601u_phyX`, `temp1_input` in millidegrees C from the chip's calibrated temperature delta) for `sensors` / system monitors, with clean teardown in `mt7601u_disconnect()`, and advertise `available_antennas_tx/rx = 1`.
 
 ## Tested Hardware & Soak Verification
 - **Adapter:** `148f:7601` Ralink/MediaTek `MT7601U` (`ASIC 76010001`, `MAC 76010500`, `firmware mt7601u.bin`)
@@ -39,6 +43,7 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
 - **Channel survey verified:** `iw dev wlp0s20f0u5 scan ap-force` populates all 13 2.4 GHz channels with ~61–66 ms dwell `active time` and live `busy time` (37–44% on congested channels 1–2, 0–3% on idle channels 4–9, `[in use]` on operating channel 11).
 - **Concurrent AP + STA verified:** `wlp0s20f0u5` (STA, 65 Mbps MCS 6, >10,000 packets) + `ap0` (WPA2-CCMP + DHCP + 0% loss ICMP ping) simultaneously on the same channel.
 - **Dual-SSID (`AP + AP`) & WPA3-SAE verified:** two independent AP interfaces (`wlp0s20f0u5` + virtual `ap1`) running simultaneously on the same channel with WPA3-SAE (`EAPOL-4WAY-HS-COMPLETED`, `ieee80211w=1`) and split VPN / direct routing.
+- **TX power & `hwmon` verified:** `iw phy <phy> set txpower fixed 1000 / 500 / auto` scales `MT_TX_ALC_CFG_0` (`0x05` / `0x02` / `0x09`); `hwmon` reports live chip die temperature (`mt7601u_phy12: 52.3 °C`).
 
 ## Installation (DKMS)
 
@@ -48,13 +53,13 @@ Prerequisites: kernel headers matching your running kernel (`linux-headers`), `d
 git clone https://github.com/veltoscore/mt7601u-ap-dkms.git
 cd mt7601u-ap-dkms
 
-sudo mkdir -p /usr/src/mt7601u-ap-0.4.0
-sudo cp -a src/* /usr/src/mt7601u-ap-0.4.0/
-sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.4.0"/' /usr/src/mt7601u-ap-0.4.0/dkms.conf
+sudo mkdir -p /usr/src/mt7601u-ap-0.5.0
+sudo cp -a src/* /usr/src/mt7601u-ap-0.5.0/
+sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.5.0"/' /usr/src/mt7601u-ap-0.5.0/dkms.conf
 
-sudo dkms add -m mt7601u-ap -v 0.4.0
-sudo dkms build -m mt7601u-ap -v 0.4.0
-sudo dkms install -m mt7601u-ap -v 0.4.0 --force
+sudo dkms add -m mt7601u-ap -v 0.5.0
+sudo dkms build -m mt7601u-ap -v 0.5.0
+sudo dkms install -m mt7601u-ap -v 0.5.0 --force
 sudo depmod -a
 
 sudo ip link set <wlan_iface> down 2>/dev/null || true
@@ -62,18 +67,19 @@ sudo rmmod mt7601u 2>/dev/null || true
 sudo modprobe mt7601u
 ```
 
-Verify AP & AP+STA capability:
+Verify AP & multi-VIF capability:
 ```bash
 iw list | grep -A 6 "valid interface combinations"
 # Should include:
-#   * #{ managed, AP } <= 2,
-#     total <= 2, #channels <= 1, STA/AP BI must match
+#   * #{ managed } <= 2, #{ AP } <= 4,
+#     total <= 4, #channels <= 1, STA/AP BI must match
 ```
 
-Check live AP/DTIM telemetry and channel survey:
+Check live AP/DTIM telemetry, channel survey, and chip temperature:
 ```bash
 sudo sh -c 'cat /sys/kernel/debug/ieee80211/phy*/mt7601u/ap_stat'
 iw dev <wlan_iface> survey dump
+sensors | grep -A 3 mt7601u
 ```
 
 ### Arch Linux (PKGBUILD)
@@ -129,8 +135,8 @@ Linux `cfg80211` stops all AP interfaces in `wiphy_suspend()` before deep sleep 
 
 ## Uninstall / Revert to Stock Driver
 ```bash
-sudo dkms remove mt7601u-ap/0.4.0 --all
-sudo rm -rf /usr/src/mt7601u-ap-0.4.0
+sudo dkms remove mt7601u-ap/0.5.0 --all
+sudo rm -rf /usr/src/mt7601u-ap-0.5.0
 sudo depmod -a
 sudo rmmod mt7601u && sudo modprobe mt7601u
 ```
