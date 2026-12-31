@@ -631,9 +631,10 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 	}
 
 	if (!test_bit(MT7601U_STATE_REMOVED, &dev->state)) {
-		u32 mask = slot_cnt ? (0xff00 | ~(0xff00 >> slot_cnt)) : 0xffff;
+		u32 mask = slot_cnt ? (~GENMASK(slot_cnt - 1, 0) & 0xffff) :
+				      0xffff;
 
-		mt7601u_wr(dev, MT_BCN_BYPASS_MASK, mask & 0xffff);
+		mt7601u_wr(dev, MT_BCN_BYPASS_MASK, mask);
 		mt7601u_restart_pre_tbtt_timer(dev);
 	}
 
