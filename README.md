@@ -20,7 +20,7 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
    - Skip STA-only `mt7601u_agc_tune()` in AP mode and synchronize `cal_work` before resetting BBP R66 to the sensitive AP baseline.
    - Set `MT_TXWI_FLAGS_TS` on outgoing Probe Response / Beacon frames, zero-allocate `dev->mon_wcid`, and keep unicast keyless SW-encrypted peers on their station WCID without TOCTOU races.
 3. **Hardware-synced DTIM PS buffering (`init.c`, `mac.c`, `mcu.c`, `regs.h`, `debugfs.c`)**:
-   - Enable `IEEE80211_HW_HOST_BROADCAST_PS_BUFFERING` using 5 × 1600-byte slots in the 8 KB beacon SRAM (`MT_BEACON_BASE` `0xc000..0xd900`) and `MT_BCN_BYPASS_MASK` (`0x108c`) slot gating.
+   - Enable `IEEE80211_HW_HOST_BROADCAST_PS_BUFFERING` using 5 × 1600-byte slots in the 8 KB beacon SRAM (`MT_BEACON_BASE` `0xc000..0xd900`) and `MT_BCN_BYPASS_MASK` (`0x108c`) slot gating using **LSB-first bit order** (`BIT(0) = slot 0 .. BIT(4) = slot 4`, verified on live MT7601U silicon as opposite to `mt76x02`'s MSB-first order).
    - Synchronize an `hrtimer` (`pre_tbtt_timer`, 12 ms lead window + 64-TBTT drift correction) to hardware `MT_TBTT_TIMER_CFG` (`0x1124`, verified on live MT7601U silicon to count down in **64 us / 1/16 TU** ticks rather than `mt76x02`'s 32 us ticks).
    - Upload fresh `ieee80211_beacon_get()` frames (with live `dtim_count`) and queued `ieee80211_get_buffered_bc()` frames via endian-safe `mt7601u_burst_write_raw()`, falling back to software GTK encryption (`-EOPNOTSUPP` for non-pairwise keys) so buffered bc/mc frames enter SRAM already encrypted.
    - Mask `MT_BCN_BYPASS_MASK = 0xffff` during scans and channel switches so AP beacons never leak off-channel.
@@ -38,6 +38,7 @@ This repository patches the modern upstream `mt7601u` driver so standard `hostap
   - `0` `MT_TBTT_TIMER_CFG` read errors
 - **Channel survey verified:** `iw dev wlp0s20f0u5 scan ap-force` populates all 13 2.4 GHz channels with ~61–66 ms dwell `active time` and live `busy time` (37–44% on congested channels 1–2, 0–3% on idle channels 4–9, `[in use]` on operating channel 11).
 - **Concurrent AP + STA verified:** `wlp0s20f0u5` (STA, 65 Mbps MCS 6, >10,000 packets) + `ap0` (WPA2-CCMP + DHCP + 0% loss ICMP ping) simultaneously on the same channel.
+- **Dual-SSID (`AP + AP`) & WPA3-SAE verified:** two independent AP interfaces (`wlp0s20f0u5` + virtual `ap1`) running simultaneously on the same channel with WPA3-SAE (`EAPOL-4WAY-HS-COMPLETED`, `ieee80211w=1`) and split VPN / direct routing.
 
 ## Installation (DKMS)
 
@@ -81,7 +82,7 @@ cd pkgbuild
 makepkg -si
 ```
 
-## Example `hostapd.conf`
+## Example `hostapd.conf` (WPA2 / WPA3-SAE)
 ```ini
 interface=wlp0s20f0u5
 driver=nl80211
@@ -95,10 +96,22 @@ wmm_enabled=1
 auth_algs=1
 wpa=2
 wpa_passphrase=MyStrongPassword
-wpa_key_mgmt=WPA-PSK
+wpa_key_mgmt=SAE WPA-PSK
 rsn_pairwise=CCMP
+ieee80211w=1
+sae_pwe=2
 ```
-*(Tip: set your AP interface unmanaged in NetworkManager before starting `hostapd`, otherwise background scans or MAC randomization will interfere with AP mode.)*
+*(Tip: set your AP interface unmanaged in NetworkManager before starting `hostapd`, otherwise background scans or MAC randomization will interfere with AP mode. For pure WPA2, set `wpa_key_mgmt=WPA-PSK` and omit `ieee80211w`/`sae_pwe`.)*
+
+### Dual-SSID (`AP + AP`, e.g. VPN + Direct)
+With `v0.4.0` you can run a second independent AP on the same channel (for example, primary AP routed through VPN and `ap1` routed directly to WAN via policy routing):
+```bash
+sudo iw dev wlp0s20f0u5 interface add ap1 type __ap
+nmcli dev set ap1 managed no
+sudo ip link set ap1 down
+sudo ip link set ap1 address 6e:xx:xx:xx:xx:xx
+```
+Assign a separate subnet (e.g. `10.43.0.1/24`), run a second `hostapd` on the exact same `channel=` as the primary AP, and bind `dnsmasq --interface=ap1 --bind-dynamic --port=0`.
 
 ### Concurrent AP + STA Quick Notes
 1. Connect the primary STA interface (`wlp0s20f0u5`) to a 2.4 GHz network and check its channel (`iw dev wlp0s20f0u5 info | grep channel`).
