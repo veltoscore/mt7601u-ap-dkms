@@ -53,13 +53,13 @@ Prerequisites: kernel headers matching your running kernel (`linux-headers`), `d
 git clone https://github.com/veltoscore/mt7601u-ap-dkms.git
 cd mt7601u-ap-dkms
 
-sudo mkdir -p /usr/src/mt7601u-ap-0.5.0
-sudo cp -a src/* /usr/src/mt7601u-ap-0.5.0/
-sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.5.0"/' /usr/src/mt7601u-ap-0.5.0/dkms.conf
+sudo mkdir -p /usr/src/mt7601u-ap-0.5.1
+sudo cp -a src/* /usr/src/mt7601u-ap-0.5.1/
+sudo sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION="0.5.1"/' /usr/src/mt7601u-ap-0.5.1/dkms.conf
 
-sudo dkms add -m mt7601u-ap -v 0.5.0
-sudo dkms build -m mt7601u-ap -v 0.5.0
-sudo dkms install -m mt7601u-ap -v 0.5.0 --force
+sudo dkms add -m mt7601u-ap -v 0.5.1
+sudo dkms build -m mt7601u-ap -v 0.5.1
+sudo dkms install -m mt7601u-ap -v 0.5.1 --force
 sudo depmod -a
 
 sudo ip link set <wlan_iface> down 2>/dev/null || true
@@ -135,8 +135,8 @@ Linux `cfg80211` stops all AP interfaces in `wiphy_suspend()` before deep sleep 
 
 ## Uninstall / Revert to Stock Driver
 ```bash
-sudo dkms remove mt7601u-ap/0.5.0 --all
-sudo rm -rf /usr/src/mt7601u-ap-0.5.0
+sudo dkms remove mt7601u-ap/0.5.1 --all
+sudo rm -rf /usr/src/mt7601u-ap-0.5.1
 sudo depmod -a
 sudo rmmod mt7601u && sudo modprobe mt7601u
 ```
