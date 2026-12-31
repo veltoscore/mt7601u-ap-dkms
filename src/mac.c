@@ -407,23 +407,16 @@ static int mt7601u_mac_write_bcn_slot(struct mt7601u_dev *dev, int slot,
 				       dev->bcn_buf, total_len);
 }
 
-static void mt7601u_csa_check_iter(void *priv, u8 *mac,
-				   struct ieee80211_vif *vif)
+static void mt7601u_csa_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
 {
-	struct mt7601u_dev *dev = priv;
+	bool *csa_complete = priv;
 
-	if (!vif->bss_conf.csa_active)
+	if (!vif->bss_conf.csa_active ||
+	    !ieee80211_beacon_cntdwn_is_complete(vif, 0))
 		return;
 
-	dev->csa_complete |= ieee80211_beacon_cntdwn_is_complete(vif, 0);
-}
-
-static void mt7601u_csa_fin_iter(void *priv, u8 *mac,
-				 struct ieee80211_vif *vif)
-{
-	if (vif->bss_conf.csa_active &&
-	    ieee80211_beacon_cntdwn_is_complete(vif, 0))
-		ieee80211_csa_finish(vif, 0);
+	ieee80211_csa_finish(vif, 0);
+	*csa_complete = true;
 }
 
 static void mt7601u_bcn_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
@@ -599,6 +592,7 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 		.dev = dev,
 	};
 	u32 flags = IEEE80211_IFACE_ITER_RESUME_ALL;
+	bool csa_complete = false;
 	struct sk_buff *skb;
 	ktime_t start_kt;
 	u32 elapsed_us;
@@ -634,17 +628,11 @@ void mt7601u_pre_tbtt_work(struct work_struct *work)
 		dev_kfree_skb_any(skb);
 	}
 
-	dev->csa_complete = false;
 	ieee80211_iterate_active_interfaces_atomic(dev->hw, flags,
-						   mt7601u_csa_check_iter,
-						   dev);
-	if (dev->csa_complete) {
-		ieee80211_iterate_active_interfaces_atomic(dev->hw, flags,
-							   mt7601u_csa_fin_iter,
-							   dev);
-		dev->csa_complete = false;
+						   mt7601u_csa_iter,
+						   &csa_complete);
+	if (csa_complete)
 		goto out_mask;
-	}
 
 	if (slot_cnt > 0 && slot_cnt < MT7601U_N_BCN_SLOTS) {
 		mt7601u_enqueue_buffered_bc(dev, &data,
@@ -1142,30 +1130,6 @@ int mt76_mac_wcid_set_key(struct mt7601u_dev *dev, u8 idx,
 	val |= MT_WCID_ATTR_PAIRWISE *
 		!!(key && key->flags & IEEE80211_KEY_FLAG_PAIRWISE);
 	mt7601u_wr(dev, MT_WCID_ATTR(idx), val);
-
-	return 0;
-}
-
-int mt76_mac_shared_key_setup(struct mt7601u_dev *dev, u8 vif_idx, u8 key_idx,
-			      struct ieee80211_key_conf *key)
-{
-	enum mt76_cipher_type cipher;
-	u8 key_data[32];
-	u32 val;
-
-	cipher = mt76_mac_get_key_info(key, key_data);
-	if (cipher == MT_CIPHER_NONE && key)
-		return -EINVAL;
-
-	trace_set_shared_key(dev, vif_idx, key_idx);
-
-	mt7601u_wr_copy(dev, MT_SKEY(vif_idx, key_idx),
-			key_data, sizeof(key_data));
-
-	val = mt76_rr(dev, MT_SKEY_MODE(vif_idx));
-	val &= ~(MT_SKEY_MODE_MASK << MT_SKEY_MODE_SHIFT(vif_idx, key_idx));
-	val |= cipher << MT_SKEY_MODE_SHIFT(vif_idx, key_idx);
-	mt76_wr(dev, MT_SKEY_MODE(vif_idx), val);
 
 	return 0;
 }

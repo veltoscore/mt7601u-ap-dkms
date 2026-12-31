@@ -187,7 +187,6 @@ struct mt7601u_channel_state {
  * @tbtt_count:		TBTT tick counter for 64-TBTT drift resynchronization.
  * @pre_tbtt_paused:	suppresses pre-TBTT timer rearming during scan/chanchg.
  * @ap_mode:		whether at least one AP interface is currently active.
- * @csa_complete:	whether an AP VIF completed its CSA beacon countdown.
  * @txpower_dbm:	configured TX power limit in dBm (clamped to EEPROM).
  * @hwmon:		hwmon device exposing chip temperature, if enabled.
  * @bcn_buf:		scratch buffer for TXWI and beacon/bc/mc SRAM uploads.
@@ -227,7 +226,6 @@ struct mt7601u_dev {
 	u8 tbtt_count;
 	bool pre_tbtt_paused;
 	bool ap_mode;
-	bool csa_complete;
 	int txpower_dbm;
 	struct device *hwmon;
 	u8 bcn_buf[MT7601U_BCN_SLOT_SIZE] __aligned(4);
@@ -418,7 +416,7 @@ void mt7601u_agc_restore(struct mt7601u_dev *dev);
 void mt7601u_agc_reset_ap(struct mt7601u_dev *dev);
 int mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 			    struct cfg80211_chan_def *chandef);
-void mt7601u_phy_set_txpower(struct mt7601u_dev *dev, int dbm);
+void mt7601u_phy_set_txpower(struct mt7601u_dev *dev, int dbm, bool apply);
 void mt7601u_phy_recalibrate_after_assoc(struct mt7601u_dev *dev);
 int mt7601u_phy_get_rssi(struct mt7601u_dev *dev,
 			 struct mt7601u_rxwi *rxwi, u16 rate);

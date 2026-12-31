@@ -357,21 +357,10 @@ static u8 mt7601u_phy_txpower_val(struct mt7601u_dev *dev, int chan_idx)
 	return DIV_ROUND_CLOSEST((int)ee_pwr * dbm, 20);
 }
 
-void mt7601u_phy_set_txpower(struct mt7601u_dev *dev, int dbm)
+static int mt7601u_phy_chan_idx(struct mt7601u_dev *dev)
 {
-	int chan_idx;
-	u8 pwr;
+	int chan_idx = dev->chandef.chan->hw_value - 1;
 
-	if (dbm <= 0)
-		dbm = 20;
-	dbm = clamp_t(int, dbm, 1, 20);
-	WRITE_ONCE(dev->txpower_dbm, dbm);
-
-	if (!dev->ee || !dev->chandef.chan ||
-	    test_bit(MT7601U_STATE_REMOVED, &dev->state))
-		return;
-
-	chan_idx = dev->chandef.chan->hw_value - 1;
 	if (dev->chandef.width == NL80211_CHAN_WIDTH_40) {
 		if (dev->chan_ext_below && chan_idx > 1)
 			chan_idx -= 2;
@@ -379,7 +368,23 @@ void mt7601u_phy_set_txpower(struct mt7601u_dev *dev, int dbm)
 			chan_idx += 2;
 	}
 
-	pwr = mt7601u_phy_txpower_val(dev, chan_idx);
+	return chan_idx;
+}
+
+void mt7601u_phy_set_txpower(struct mt7601u_dev *dev, int dbm, bool apply)
+{
+	u8 pwr;
+
+	if (dbm <= 0)
+		dbm = 20;
+	dbm = clamp_t(int, dbm, 1, 20);
+	WRITE_ONCE(dev->txpower_dbm, dbm);
+
+	if (!apply || !dev->ee || !dev->chandef.chan ||
+	    test_bit(MT7601U_STATE_REMOVED, &dev->state))
+		return;
+
+	pwr = mt7601u_phy_txpower_val(dev, mt7601u_phy_chan_idx(dev));
 	mt7601u_rmw(dev, MT_TX_ALC_CFG_0, 0x3f3f, pwr & 0x3f);
 }
 
@@ -817,7 +822,7 @@ static int mt7601u_temp_comp(struct mt7601u_dev *dev, bool on)
 /* Note: this is used only with TSSI, respect user txpower limit too. */
 static int mt7601u_current_tx_power(struct mt7601u_dev *dev)
 {
-	return mt7601u_phy_txpower_val(dev, dev->chandef.chan->hw_value - 1);
+	return mt7601u_phy_txpower_val(dev, mt7601u_phy_chan_idx(dev));
 }
 
 static bool mt7601u_use_hvga(struct mt7601u_dev *dev)

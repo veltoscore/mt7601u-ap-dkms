@@ -71,7 +71,8 @@ static int mt7601u_add_interface(struct ieee80211_hw *hw,
 	     memcmp(vif->addr + 1, dev->macaddr + 1, ETH_ALEN - 1)))
 		mt7601u_set_macaddr(dev, vif->addr);
 
-	if (vif->addr[0] & BIT(1))
+	if (!ether_addr_equal(vif->addr, dev->macaddr) &&
+	    (vif->addr[0] & BIT(1)))
 		idx = 1 + (((dev->macaddr[0] ^ vif->addr[0]) >> 2) & 7);
 
 	/* AP-Client mode: BSS 0..7 for AP, BSS 8..15 for STA */
@@ -174,6 +175,11 @@ static int mt7601u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 
 	mutex_lock(&dev->mutex);
 
+	if (changed & IEEE80211_CONF_CHANGE_POWER)
+		mt7601u_phy_set_txpower(dev, hw->conf.power_level,
+					!(changed &
+					  IEEE80211_CONF_CHANGE_CHANNEL));
+
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
 		bool offchannel = !!(hw->conf.flags &
 				     IEEE80211_CONF_OFFCHANNEL);
@@ -195,9 +201,6 @@ static int mt7601u_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 		    !test_bit(MT7601U_STATE_SCANNING, &dev->state))
 			queue_work(system_highpri_wq, &dev->pre_tbtt_work);
 	}
-
-	if (changed & IEEE80211_CONF_CHANGE_POWER)
-		mt7601u_phy_set_txpower(dev, hw->conf.power_level);
 
 	mutex_unlock(&dev->mutex);
 
@@ -273,8 +276,8 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		int interval = min_t(int, info->beacon_int,
 				     FIELD_MAX(MT_BEACON_TIME_CFG_INTVAL) >> 4);
 
-		dev->beacon_int = interval;
 		if (vif->type == NL80211_IFTYPE_AP) {
+			dev->beacon_int = interval;
 			if (!(changed & BSS_CHANGED_BEACON_ENABLED) &&
 			    dev->beacon_mask) {
 				u32 iv = FIELD_PREP(MT_BEACON_TIME_CFG_INTVAL,
@@ -289,6 +292,7 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			}
 		} else if (!dev->beacon_mask && info->bssid &&
 			   !is_zero_ether_addr(info->bssid)) {
+			dev->beacon_int = interval;
 			mt7601u_mac_config_tsf(dev, true, false, interval);
 		}
 	}
@@ -445,10 +449,9 @@ mt7601u_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		struct ieee80211_key_conf *key)
 {
 	struct mt7601u_dev *dev = hw->priv;
-	struct mt76_vif *mvif = (struct mt76_vif *) vif->drv_priv;
-	struct mt76_sta *msta = sta ? (struct mt76_sta *) sta->drv_priv : NULL;
-	struct mt76_wcid *wcid = msta ? &msta->wcid : &mvif->group_wcid;
-	u8 prev_key_idx = wcid->hw_key_idx;
+	struct mt76_sta *msta = sta ? (struct mt76_sta *)sta->drv_priv : NULL;
+	struct mt76_wcid *wcid;
+	u8 prev_key_idx;
 	bool clear_wcid = false;
 	int idx = key->keyidx;
 	int ret;
@@ -459,7 +462,7 @@ mt7601u_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	 * encrypted by mac80211. Also avoid multi-VIF GTK offload quirks by
 	 * using software crypto for non-pairwise keys.
 	 */
-	if (!(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+	if (!msta || !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
 		return -EOPNOTSUPP;
 
 	/* fall back to sw encryption for unsupported ciphers */
@@ -473,6 +476,9 @@ mt7601u_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		return -EOPNOTSUPP;
 	}
 
+	wcid = &msta->wcid;
+	prev_key_idx = wcid->hw_key_idx;
+
 	if (cmd == SET_KEY) {
 		key->hw_key_idx = wcid->idx;
 		WRITE_ONCE(wcid->hw_key_idx, idx);
@@ -481,24 +487,7 @@ mt7601u_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		key = NULL;
 	}
 
-	if (!msta) {
-		if (key || clear_wcid) {
-			ret = mt76_mac_wcid_set_key(dev, wcid->idx, key);
-			if (ret) {
-				if (cmd == SET_KEY)
-					WRITE_ONCE(wcid->hw_key_idx,
-						   prev_key_idx);
-				return ret;
-			}
-		}
-
-		ret = mt76_mac_shared_key_setup(dev, mvif->idx, idx, key);
-		if (clear_wcid)
-			WRITE_ONCE(wcid->hw_key_idx, 0xff);
-		return ret;
-	}
-
-	ret = mt76_mac_wcid_set_key(dev, msta->wcid.idx, key);
+	ret = mt76_mac_wcid_set_key(dev, wcid->idx, key);
 	if (ret && cmd == SET_KEY)
 		WRITE_ONCE(wcid->hw_key_idx, prev_key_idx);
 	else if (clear_wcid)
